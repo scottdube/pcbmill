@@ -90,7 +90,8 @@ ARTIFACTS = {
 DEFAULT_PARAMS = {
     "basename": "board",
     "blank": {
-        # Lower-left corner of the blank in G54 (DRO-read), inches.
+        # Lower-left corner of the blank in G54, inches. Stays 0,0: Scott
+        # finds the corner and sets G54 X0 Y0 there (2026-12-08).
         "x0": 0.0, "y0": 0.0,
         "width": 2.756, "height": 3.937,      # 70 x 100 mm default blank
         "thickness_in": 0.062,

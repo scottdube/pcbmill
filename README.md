@@ -101,6 +101,10 @@ block "job ready" until you Regenerate all.
 
 ## Machine conventions baked in (configurable per job)
 
+- **G54 X0 Y0 is the blank's lower-left corner**: Scott finds the corner
+  and sets 0,0 there, so `blank.x0` / `blank.y0` stay 0 and are never
+  "measured" (Scott, 2026-12-08). Only the blank's width, height and
+  thickness (calipers) are per-job inputs
 - G54 Z0 on the **backer**; the map carries absolute copper height;
   applymap runs in absolute mode (relative mode requires an explicit
   confirmation — its failure mode is a 70-thou crash)
