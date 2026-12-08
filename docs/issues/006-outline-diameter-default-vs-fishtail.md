@@ -45,4 +45,4 @@ and in the operator MSG line, so the tool-change prompt named the wrong cutter.
 ## Still open
 
 - Whether the defaults should be 0.0945 / 615 (left at 0.125 / 610).
-- 5° has not been cut yet. The first board at it is desklrd.
+- 5° confirmed by Scott 2026-12-08 ("Keep 5°"), not yet cut. The first board at it is desklrd.
