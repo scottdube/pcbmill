@@ -117,6 +117,12 @@ DEFAULT_PARAMS = {
         "zcut_outline": -0.080,
         "outline_tool_diameter": 0.125,
         "outline_feed": 15.0,
+        # The profile is ramped, never plunged (outline.py, 2026-12-08).
+        # 5 deg is steeper than the ~1 deg of the old fixed 1 in ramps,
+        # which Scott found too shallow for the fishtail.
+        "outline_passes": 3,
+        "outline_ramp_angle": 5.0,       # degrees from horizontal
+        "outline_ramp_feed": 10.0,       # ipm on the ramp; laps at outline_feed
     },
     "tools": {
         # ids reference the tool library (toollib.py)

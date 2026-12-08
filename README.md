@@ -108,6 +108,14 @@ block "job ready" until you Regenerate all.
   +4.1 thou high vs the work frame), and its program applies H600 with
   **no G37**; every other tool (drills, outline cutter) is measured by
   G37/ETS in-program
+- The profile cut is **ramped, never plunged** (`pcbmill/outline.py`,
+  2026-12-08): regen rewrites pcb2gcode's straight-down, one-lap outline into
+  `cam.outline_passes` laps (default 3), each entered on a
+  `cam.outline_ramp_angle` ramp (default 5°, at `outline_ramp_feed` 10 ipm),
+  then levels the last ramp at full depth. Climb with M3: outside profile
+  CCW, inner cutouts CW. applymap then compensates it like any other program.
+  The profile cutter is the 0.0945″ fishtail, T615: set
+  `cam.outline_tool_diameter 0.0945` and `tools.outline_t_number 615`
 - Probe is T99/H99; spindle max 10k RPM; manual-prompt tools ≥ T600
 - The pcb2gcode autoleveller is never emitted (`al-*` produces Mach3 G31)
 - The coordinate frame is always `zero-start=0` with explicit offsets from

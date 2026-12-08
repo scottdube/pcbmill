@@ -26,19 +26,23 @@ was wrong. It was generated in a session, not typed by Scott.
 eyes-carrier-v2's script labelled T615 "1/8 in flat end mill" in its header
 and in the operator MSG line, so the tool-change prompt named the wrong cutter.
 
-## Done (desklrd)
+## Done
 
-- `pcbmill set cam.outline_tool_diameter 0.0945`. T615 stays out of
+- desklrd: `pcbmill set cam.outline_tool_diameter 0.0945`. T615 stays out of
   `~/.pcbmill/tools.json`: nothing reads the outline diameter from there, and a
   second copy would drift.
-- `manual/make_ramped_outline.py` copied from eyes-carrier-v2. Depth now comes
-  from `cam.zcut_outline` (-0.080 below local copper; 0.018 into the MDF on
-  0.062 stock, same as eyes-carrier's 0.0185) and thickness from
-  `blank.thickness_in`. The cutter label now says fishtail, without nested
-  parentheses (a `(` inside a G-code comment ends it early).
+- **The ramp is a pcbmill step now (2026-12-08, Scott: "that was a mistake
+  and I had to tell you to add the ramp after the fact").** `pcbmill/outline.py`
+  runs inside regen between post.py and applymap, so `*_outline_comp.ngc` is
+  the ramped, compensated program and no per-job script is needed. Settings:
+  `cam.outline_passes` 3, `cam.outline_ramp_angle` 5°, `cam.outline_ramp_feed`
+  10 ipm. Scott said the old ramps were too shallow and the fishtail is an
+  aggressive cutter: the fixed 1 in ramps were about 1° (eyes-carrier 0.0167
+  per 1 in, deskv1 about 0.021). 5° puts the ramp at 0.305 in for 0.0267 per
+  pass. Tests: `tests/test_outline_ramp.py`. The desklrd copy of the
+  eyes-carrier script was deleted unused.
 
 ## Still open
 
-- Make the ramped, height-compensated profile a pcbmill step, so each job
-  stops needing its own script.
-- Decide whether the defaults should be 0.0945 / 615.
+- Whether the defaults should be 0.0945 / 615 (left at 0.125 / 610).
+- 5° has not been cut yet. The first board at it is desklrd.

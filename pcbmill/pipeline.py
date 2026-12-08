@@ -1,6 +1,7 @@
 """The regeneration chain (FR1.3, FR6):
 
-    millproject -> pcb2gcode -> post.py / postdrill.py -> applymap.py x n
+    millproject -> pcb2gcode -> post.py / postdrill.py -> outline ramp
+                -> applymap.py x n
 
 One action, always the full chain, always in order. The vendored scripts
 are run exactly as proven; the only post-step the app adds is tool
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import camconfig
+from . import camconfig, outline as outline_mod
 from .manifest import ARTIFACTS
 
 VENDOR = os.path.join(os.path.dirname(__file__), "vendor")
@@ -108,6 +109,21 @@ def regenerate(job, log=print):
             _run([PY, os.path.join(VENDOR, "post.py"),
                   os.path.relpath(outline, job.root)], job.root, lines)
             _renumber(outline, {600: job.params["tools"]["outline_t_number"]})
+            # pcb2gcode goes straight down to full depth and round once.
+            # Ramp it, in passes, before applymap compensates it.
+            cam = job.params["cam"]
+            try:
+                text, info = outline_mod.ramp_program(
+                    open(outline).read(), depth=cam["zcut_outline"],
+                    passes=cam["outline_passes"],
+                    ramp_angle_deg=cam["outline_ramp_angle"],
+                    ramp_feed=cam["outline_ramp_feed"],
+                    cut_feed=cam["outline_feed"])
+            except outline_mod.OutlineError as e:
+                raise PipelineError("outline ramp: %s" % e)
+            with open(outline, "w") as fh:
+                fh.write(text)
+            lines.append(info["summary"])
         else:
             outline = None
             lines.append("NOTE: outline enabled but pcb2gcode produced none")
