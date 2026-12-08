@@ -246,8 +246,30 @@ def cmd_probe_gen(args):
           % (out, info["points"], info["x_end"], info["y_end"]))
 
 
+def _fetch_probe_log(job):
+    """Copy the controller's probe log into the job, timestamped. Returns the path."""
+    import subprocess, time
+    from .constants import MACHINE_DEFAULTS
+    m = job.params["machine"]
+    host = m.get("mill_ssh", MACHINE_DEFAULTS["mill_ssh"])
+    remote = m.get("mill_probe_log", MACHINE_DEFAULTS["mill_probe_log"])
+    dest = os.path.join(job.root, "probe",
+                        "from-mill-%s.ngc" % time.strftime("%Y%m%d-%H%M%S"))
+    r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                        "%s:%s" % (host, remote), dest],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("could not fetch %s:%s\n%s" % (host, remote, r.stderr.strip()))
+    print("fetched %s:%s -> %s" % (host, remote, dest))
+    return dest
+
+
 def cmd_probe_import(args):
     job = _job(args)
+    if args.from_mill == bool(args.file):
+        sys.exit("give a file or --from-mill, not both or neither")
+    if args.from_mill:
+        args.file = _fetch_probe_log(job)
     pmap = probegen.ProbeMap(args.file)
     m = job.params["machine"]
     qa = pmap.qa(roughness_rms_limit=m["roughness_rms_limit_in"],
@@ -467,7 +489,9 @@ def main(argv=None):
     s.set_defaults(fn=cmd_probe_gen)
 
     s = sub.add_parser("probe-import", help="import probe-results.ngc + QA")
-    s.add_argument("file")
+    s.add_argument("file", nargs="?")
+    s.add_argument("--from-mill", action="store_true",
+                   help="fetch the log from the controller over SSH first")
     s.set_defaults(fn=cmd_probe_import)
 
     s = sub.add_parser("touchoff", help="touch-off assistant (FR4.4)")

@@ -49,7 +49,7 @@ pcbmill frame 4.3372 3.2478 --verify   # fixed frame from the KiCad-page
                                # --verify proves drill byte-stability
 pcbmill solve-offsets          # measurement-based placement solver
 pcbmill probe-gen              # emit smartprobe program (frozen motion + config)
-pcbmill probe-import probe-results.ngc   # QA: span, plane, roughness
+pcbmill probe-import --from-mill        # fetch the log off the controller, QA: span, plane, roughness
 pcbmill touchoff               # highest-node touch-off + validation nodes
 pcbmill regen                  # the WHOLE chain, then verify
 pcbmill verify                 # 10-check suite; blocks "job ready" on FAIL
@@ -112,6 +112,15 @@ block "job ready" until you Regenerate all.
   electrical touch-off at the map's highest node (`pcbmill touchoff`).
   The map carries the copper's deviation; applymap runs in absolute mode (relative mode requires an explicit
   confirmation — its failure mode is a 70-thou crash)
+- The probe log is **not on the NAS**: PathPilot's LOGOPEN takes a bare
+  filename and writes the controller's own `~/gcode/probe-results.ngc`
+  (the NAS is mounted there as `~/gcode/NAS`). `probe-import --from-mill`
+  scp's it from `operator@192.168.1.100` into the job, timestamped, so
+  nobody carries it by hand. Each probe run overwrites it.
+- **Caliper the blank before `probe-gen`.** desklrd's #223 was entered at
+  its inventory size, 4.0 in wide; it measured 99.6 mm (3.921). The last
+  probe column at X 3.95 rode the edge from the first row and aborted
+  on row 9 (2026-12-08).
 - Isolation cutter touch-off is **electrical**, mandatory (ETS reads
   +4.1 thou high vs the work frame), and its program applies H600 with
   **no G37**; every other tool (drills, outline cutter) is measured by

@@ -62,6 +62,13 @@ MACHINE_DEFAULTS = {
     # PathPilot browses. Note ~/gcode also exists on the Mac, is empty, and
     # has been untouched since 2024 - it is a decoy, not this.
     "gcode_dir": "/Volumes/Tormach/gcode",
+
+    # Where the probe log lands. PathPilot's LOGOPEN takes a bare filename and
+    # writes it to the controller's own ~/gcode, not to the NAS share (which the
+    # controller mounts at ~/gcode/NAS). `probe-import --from-mill` fetches it
+    # over SSH (key-only, operator, LAN only; tormach-1100mx docs).
+    "mill_ssh": "operator@192.168.1.100",
+    "mill_probe_log": "gcode/probe-results.ngc",
 }
 
 # PathPilot quirks (informational; enforced by the linter where checkable):
