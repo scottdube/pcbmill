@@ -125,6 +125,13 @@ block "job ready" until you Regenerate all.
   +4.1 thou high vs the work frame), and its program applies H600 with
   **no G37**; every other tool (drills, outline cutter) is measured by
   G37/ETS in-program
+- The keepout clear (`pcbmill clear`) keeps its G37 and is instead cut
+  **deeper by the ETS bias** (`machine.ets_frame_offset_in`): `--depth
+  -0.005` commands -0.0091, so the cut reaches the copper's full 1.4 thou
+  even if the bias is real. A flat end mill's width does not change with
+  depth and a few thou into the fiberglass does no harm, so an electrical
+  touch-off was not worth it (Scott, 2026-12-08). Before this a 5 thou clear
+  could have cut 0.9 thou and left copper.
 - The profile cut is **ramped, never plunged** (`pcbmill/outline.py`,
   2026-12-08): regen rewrites pcb2gcode's straight-down, one-lap outline into
   `cam.outline_passes` laps (default 3), each entered on a

@@ -193,7 +193,8 @@ def cmd_clear(args):
     t_number = args.tool_number or job.params["tools"]["outline_t_number"]
     try:
         code, region = auxgen.clear_gcode(poly, args.tool, args.depth,
-                                          t_number, map_bounds=map_bounds)
+                                          t_number, map_bounds=map_bounds,
+            ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0))
     except ValueError as e:
         sys.exit("REFUSED: %s" % e)
 
