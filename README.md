@@ -105,8 +105,12 @@ block "job ready" until you Regenerate all.
   and sets 0,0 there, so `blank.x0` / `blank.y0` stay 0 and are never
   "measured" (Scott, 2026-12-08). Only the blank's width, height and
   thickness (calipers) are per-job inputs
-- G54 Z0 on the **backer**; the map carries absolute copper height;
-  applymap runs in absolute mode (relative mode requires an explicit
+- G54 Z0 on the **copper**, set with the probe before probing (since
+  2026-09-26; a used MDF backer carries wax and never gives a true zero).
+  **Two zeros:** the probe's zero only frames the map and need not be
+  exact; G54 Z is then left alone, and the cuts run on the V-bit's own
+  electrical touch-off at the map's highest node (`pcbmill touchoff`).
+  The map carries the copper's deviation; applymap runs in absolute mode (relative mode requires an explicit
   confirmation — its failure mode is a 70-thou crash)
 - Isolation cutter touch-off is **electrical**, mandatory (ETS reads
   +4.1 thou high vs the work frame), and its program applies H600 with

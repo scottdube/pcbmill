@@ -144,9 +144,11 @@ def generate_program(probe_params, out_path, log_name="probe-results.ngc"):
         % (p["y_start"], y_end, p["y_count"] - 1, p["y_step"]),
         "(  %d points total. Log file: %s - bare name, PathPilot ini dir)"
         % (n, log_name),
-        "(  ZERO Z ON THE COPPER by electrical touch. The map then holds the)",
-        "(  copper's deviation from that zero; the board bottom is the blank)",
-        "(  thickness below it. #8 sits below the copper by more than any bow.)",
+        "(  ZERO Z ON THE COPPER with the probe. It only frames the map and)",
+        "(  need not be exact. Leave G54 Z alone after probing: the cutting)",
+        "(  zero is the V-bit's electrical touch-off at the map's highest)",
+        "(  node - pcbmill touchoff names it. #8 sits below the copper by)",
+        "(  more than any bow.)",
         CONFIG_END,
     ]
     text = pre + "\n".join(cfg) + frozen
