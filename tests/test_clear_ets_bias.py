@@ -37,3 +37,23 @@ def test_g37_stays():
 def test_no_bias_by_default():
     code, _ = clear_gcode(SQUARE, 0.125, -0.005, 610)
     assert _plunges(code) == {-0.005}
+
+
+# Scott, 2026-12-14 (flamebus): option to touch the end mill off electrically
+# like the V-bit. Then a G37 would overwrite the touched-off length, and the
+# bias must not be applied.
+
+def test_electrical_drops_g37_and_bias():
+    code, _ = clear_gcode(SQUARE, 0.125, -0.005, 610, ets_bias=0.0041,
+                          electrical=True)
+    assert not re.search(r"^G37\b", code, flags=re.M)
+    assert re.search(r"^G43 H610\b", code, flags=re.M)
+    assert _plunges(code) == {-0.005}
+    assert "ELECTRICAL" in code
+
+
+def test_electrical_g43_follows_m0():
+    code, _ = clear_gcode(SQUARE, 0.125, -0.005, 610, electrical=True)
+    lines = code.split("\n")
+    i = next(n for n, l in enumerate(lines) if l.startswith("M0 "))
+    assert lines[i + 1].startswith("G43 H610")

@@ -194,7 +194,8 @@ def cmd_clear(args):
     try:
         code, region = auxgen.clear_gcode(poly, args.tool, args.depth,
                                           t_number, map_bounds=map_bounds,
-            ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0))
+            ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0),
+            electrical=args.electrical)
     except ValueError as e:
         sys.exit("REFUSED: %s" % e)
 
@@ -470,6 +471,9 @@ def main(argv=None):
                    help="cut depth, inches (negative)")
     s.add_argument("--tool-number", type=int, default=None,
                    help="T number (default: tools.outline_t_number)")
+    s.add_argument("--electrical", action="store_true",
+                   help="cutter is touched off electrically on the copper: "
+                        "no G37, no ETS bias")
     s.set_defaults(fn=cmd_clear)
 
     s = sub.add_parser("deploy", help="copy runnable G-code to machine.gcode_dir")
