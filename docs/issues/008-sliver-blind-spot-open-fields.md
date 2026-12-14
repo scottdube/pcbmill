@@ -26,3 +26,14 @@ showed: the pour reaches the board edge and leaves nothing to drop.
 Use the `edge_cuts` input when present: keep only left-over pixels inside the board outline
 instead of dropping border-connected regions. Without an Edge.Cuts input, keep today's rule but
 say in the report that open fields are not checked.
+
+## Workaround used on flamebus (2026-12-14)
+
+`~/code/tonie-rocket/kicad/check_bus_islands.py` masks the left-over by the board outline, takes
+away what each `pcbmill clear` rule area sweeps (rectangle with cutter-radius corners), and checks
+the cutter's distance to copper. It went 8 islands → 0 after the board was redesigned for
+clearing. That masking (plus the rule-area subtraction) is the shape of the fix above.
+
+Found on the same job: **a rounded pad corner beside a clearing area leaves a speck** where the
+isolation band pulls away from the area's corner; square pad corners next to clear areas fixed it.
+Clear programs are also not in `deploy`'s RUNNABLE list, so they go to the share by hand.
