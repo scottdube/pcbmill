@@ -13,7 +13,11 @@ regen now rewrites the post-processed outline into:
   - a final levelling run over the ramp section at full depth, because the
     last ramp leaves a wedge there;
   - climb milling with M3: an outside profile runs CCW (part on the left),
-    an inner cutout CW.
+    an inner cutout CW;
+  - the laps after the first run at `later_feed` (2026-12-14): the first lap
+    cuts through the copper, after which only FR4 is left, and Scott doubled
+    the feed by hand from there on a real board with no trouble. Ramps stay at
+    `ramp_feed` (each one enters new material).
 
 Z here is relative to the copper surface, exactly like pcb2gcode's output.
 Height compensation stays applymap's job (outline -> outline_comp), so the
@@ -99,7 +103,8 @@ def _seg(a, b):
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
 
-def ramp_program(text, depth, passes, ramp_angle_deg, ramp_feed, cut_feed):
+def ramp_program(text, depth, passes, ramp_angle_deg, ramp_feed, cut_feed,
+                 later_feed=None):
     """Rewrite a post-processed pcb2gcode outline program. Returns
     (new_text, info) where info["loops"] describes each loop."""
     if depth >= 0:
@@ -109,6 +114,10 @@ def ramp_program(text, depth, passes, ramp_angle_deg, ramp_feed, cut_feed):
     if not 0 < ramp_angle_deg <= 45:
         raise OutlineError("ramp angle %.2f deg outside (0, 45]" % ramp_angle_deg)
     passes = int(passes)
+    if later_feed is None:
+        later_feed = cut_feed
+    if later_feed <= 0:
+        raise OutlineError("later-pass feed %r must be positive" % later_feed)
 
     lines = text.splitlines()
     sections = _sections(lines)
@@ -139,7 +148,8 @@ def ramp_program(text, depth, passes, ramp_angle_deg, ramp_feed, cut_feed):
                 "longer than the loop (%.3f in) - raise outline_ramp_angle or "
                 "outline_passes" % (k + 1, ramp_len, ramp_angle_deg, step, lap))
         blocks.append(_loop_block(pts, passes, step, ramp_len, ramp_angle_deg,
-                                  ramp_feed, cut_feed, "outside CCW" if want_ccw
+                                  ramp_feed, cut_feed, later_feed,
+                                  "outside CCW" if want_ccw
                                   else "inner cutout CW"))
         loops.append({"points": len(pts), "lap_length": lap, "passes": passes,
                       "ramp_length": ramp_len, "reversed": reversed_,
@@ -148,15 +158,18 @@ def ramp_program(text, depth, passes, ramp_angle_deg, ramp_feed, cut_feed):
     out = list(lines)
     for (start, last, _), block in reversed(list(zip(sections, blocks))):
         out[start:last + 1] = block
+    laps = ("laps at F%g" % cut_feed if passes == 1 or later_feed == cut_feed
+            else "lap 1 at F%g, later laps at F%g" % (cut_feed, later_feed))
     summary = ("(outline ramped by pcbmill: %d pass%s to Z%.4f, %.4f per pass, "
-               "ramp %.1f deg over %.3f in at F%g, laps at F%g, climb with M3)"
+               "ramp %.1f deg over %.3f in at F%g, %s, climb with M3)"
                % (passes, "" if passes == 1 else "es", depth, step,
-                  ramp_angle_deg, ramp_len, ramp_feed, cut_feed))
+                  ramp_angle_deg, ramp_len, ramp_feed, laps))
     out.insert(0, summary)
     return "\n".join(out) + "\n", {"loops": loops, "summary": summary}
 
 
-def _loop_block(pts, passes, step, ramp_len, angle, ramp_feed, cut_feed, label):
+def _loop_block(pts, passes, step, ramp_len, angle, ramp_feed, cut_feed,
+                later_feed, label):
     b = ["(%s: %d point loop; ramped entry, never straight down into material)"
          % (label, len(pts)),
          "G01 Z0.00000 F%.5f (down to the copper surface over the start)" % ramp_feed]
@@ -172,8 +185,10 @@ def _loop_block(pts, passes, step, ramp_len, angle, ramp_feed, cut_feed, label):
     prev = 0.0
     for n in range(1, passes + 1):
         z = -step * n
+        lap_feed = cut_feed if n == 1 else later_feed
         b.append("(pass %d of %d: ramp %.1f deg from Z%.4f to Z%.4f over %.3f in, "
-                 "then the rest of the lap)" % (n, passes, angle, prev, z, ramp_len))
+                 "then the rest of the lap at F%g)"
+                 % (n, passes, angle, prev, z, ramp_len, lap_feed))
         run = 0.0
         for a, c in zip(pts, pts[1:]):
             L = _seg(a, c)
@@ -182,11 +197,11 @@ def _loop_block(pts, passes, step, ramp_len, angle, ramp_feed, cut_feed, label):
                     f = (ramp_len - run) / L
                     mid = (a[0] + f * (c[0] - a[0]), a[1] + f * (c[1] - a[1]))
                     move(mid, z, ramp_feed)
-                    move(c, z, cut_feed)
+                    move(c, z, lap_feed)
                 else:
                     move(c, prev + (z - prev) * (run + L) / ramp_len, ramp_feed)
             else:
-                move(c, z, cut_feed)
+                move(c, z, lap_feed)
             run += L
         prev = z
     b.append("(level the last ramp at full depth)")
@@ -195,8 +210,8 @@ def _loop_block(pts, passes, step, ramp_len, angle, ramp_feed, cut_feed, label):
         L = _seg(a, c)
         if run + L >= ramp_len:              # stop where the ramp ended
             f = (ramp_len - run) / L
-            move((a[0] + f * (c[0] - a[0]), a[1] + f * (c[1] - a[1])), prev, cut_feed)
+            move((a[0] + f * (c[0] - a[0]), a[1] + f * (c[1] - a[1])), prev, lap_feed)
             break
-        move(c, prev, cut_feed)
+        move(c, prev, lap_feed)
         run += L
     return b

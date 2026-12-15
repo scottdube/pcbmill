@@ -124,6 +124,11 @@ DEFAULT_PARAMS = {
         "outline_passes": 3,
         "outline_ramp_angle": 5.0,       # degrees from horizontal
         "outline_ramp_feed": 10.0,       # ipm on the ramp; laps at outline_feed
+        # Laps after the first run at outline_feed x this (2026-12-14): the
+        # first lap cuts the copper through, then it is FR4 only; Scott
+        # doubled the feed by hand at that point on a real board with no
+        # trouble. 1.0 = old behaviour (every lap at outline_feed).
+        "outline_later_feed_factor": 2.0,
     },
     "tools": {
         # ids reference the tool library (toollib.py)

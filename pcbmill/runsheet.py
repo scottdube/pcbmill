@@ -57,7 +57,8 @@ def build(job):
                  cam["drill_feed"])
     if cam.get("outline_enabled"):
         add_gcode_op("outline_comp", "Outline / edge cuts",
-                     "profile cutter, ramped %d-pass" % cam["outline_passes"],
+                     "profile cutter, ramped %d-pass, later laps x%g feed"
+                     % (cam["outline_passes"], cam.get("outline_later_feed_factor", 1.0)),
                      tools["outline_t_number"],
                      "G37/ETS in-program (4.1 thou bias is nothing on a through cut)",
                      cam["outline_feed"])

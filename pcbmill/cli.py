@@ -167,43 +167,63 @@ def cmd_clear(args):
     if not pcb:
         sys.exit("no kicad_pcb input - 'pcbmill input kicad_pcb <file>' first")
     board = Board(pcb)
-    try:
-        ra = next(r for r in board.rule_areas() if r["index"] == args.region)
-    except StopIteration:
-        avail = ", ".join(str(r["index"]) for r in board.rule_areas()) or "none"
-        sys.exit("no rule area %d - available: %s" % (args.region, avail))
+    areas = board.rule_areas()
+    if str(args.region).lower() == "all":
+        # Every rule area, in index order, one program and one tool change
+        # (2026-12-14). Strict: one refused area refuses the run, because a
+        # silently skipped area is exactly the floating copper it exists for.
+        picked = areas
+        if not picked:
+            sys.exit("no rule areas in the board")
+    else:
+        try:
+            idx = int(args.region)
+        except ValueError:
+            sys.exit("region must be a rule-area number or 'all'")
+        picked = [r for r in areas if r["index"] == idx]
+        if not picked:
+            avail = ", ".join(str(r["index"]) for r in areas) or "none"
+            sys.exit("no rule area %d - available: %s" % (idx, avail))
 
     # Same refusals the web path enforces; the policy lives in auxgen so it
     # is testable without a job.
-    contents = board.region_contents(ra["polygon_mm"])
-    why = auxgen.keepout_refusal(ra["restrictions"], contents["empty"])
-    if why:
-        sys.exit("REFUSED: region %d %s" % (args.region, why))
+    for ra in picked:
+        contents = board.region_contents(ra["polygon_mm"])
+        why = auxgen.keepout_refusal(ra["restrictions"], contents["empty"])
+        if why:
+            sys.exit("REFUSED: region %d %s" % (ra["index"], why))
 
     cam = job.params["cam"]
     if cam.get("x_offset") is None:
         sys.exit("run 'pcbmill solve-offsets' first - the region has to be "
                  "placed in the same frame as the toolpaths")
     mx, my = -cam["x_offset"], cam["y_offset"]
-    poly = [(mx - x / MM_PER_IN, my - y / MM_PER_IN)
-            for x, y in ra["polygon_mm"]]
+    polys = [[(mx - x / MM_PER_IN, my - y / MM_PER_IN)
+              for x, y in ra["polygon_mm"]] for ra in picked]
 
     pm = job.probe_map_path
     map_bounds = probegen.ProbeMap(pm).extents if pm else None
     t_number = args.tool_number or job.params["tools"]["outline_t_number"]
     try:
-        code, region = auxgen.clear_gcode(poly, args.tool, args.depth,
-                                          t_number, map_bounds=map_bounds,
+        code, regions = auxgen.clear_gcode_many(
+            polys, args.tool, args.depth, t_number, map_bounds=map_bounds,
             ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0),
-            electrical=args.electrical)
+            electrical=args.electrical,
+            labels=[str(ra["index"]) for ra in picked])
     except ValueError as e:
         sys.exit("REFUSED: %s" % e)
 
-    out = job.path("out/clear_area%d.ngc" % args.region)
+    if len(picked) == 1 and str(args.region).lower() != "all":
+        out = job.path("out/clear_area%d.ngc" % picked[0]["index"])
+        what = "%d-corner inset region" % len(regions[0])
+    else:
+        # deploy ships this one (deploy.py, CLEAR_ALL)
+        out = job.path("out/%s_clear.ngc" % job.basename)
+        what = "%d regions, one tool change" % len(regions)
     with open(out, "w") as fh:
         fh.write(code)
-    print("wrote %s (%d-corner inset region, T%d)"
-          % (out, len(region), t_number))
+    print("wrote %s (%s, T%d%s)" % (out, what, t_number,
+                                    ", electrical" if args.electrical else ""))
 
     if not pm:
         sys.exit("no probe map imported - wrote the UNCOMPENSATED program "
@@ -464,7 +484,8 @@ def main(argv=None):
 
     s = sub.add_parser("clear", help="FR8: raster-clear a copper keepout "
                                      "region, then height-compensate it")
-    s.add_argument("region", type=int, help="rule-area index from the .kicad_pcb")
+    s.add_argument("region", help="rule-area index from the .kicad_pcb, or 'all' "
+                   "for one program clearing every area with one tool change")
     s.add_argument("--tool", type=float, required=True,
                    help="cutter diameter, inches")
     s.add_argument("--depth", type=float, required=True,

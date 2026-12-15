@@ -118,7 +118,9 @@ def regenerate(job, log=print):
                     passes=cam["outline_passes"],
                     ramp_angle_deg=cam["outline_ramp_angle"],
                     ramp_feed=cam["outline_ramp_feed"],
-                    cut_feed=cam["outline_feed"])
+                    cut_feed=cam["outline_feed"],
+                    later_feed=cam["outline_feed"]
+                    * cam.get("outline_later_feed_factor", 1.0))
             except outline_mod.OutlineError as e:
                 raise PipelineError("outline ramp: %s" % e)
             with open(outline, "w") as fh:

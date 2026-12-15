@@ -213,3 +213,55 @@ def test_regen_emits_a_ramped_compensated_outline(tmp_path):
     report = verify.run(job, deep=False)
     tool = next(c for c in report["checks"] if c["id"] == 4)
     assert tool["status"] == "PASS", tool
+
+
+# Laps after the first run faster (Scott, 2026-12-14): the first lap cuts the
+# copper through, then only FR4 is left, and doubling the feed by hand at
+# that point worked on a real board.
+
+def _feeds_by_depth(text):
+    """{z level: set of feeds} for flat G01 moves (no Z change), modal F."""
+    out, f, z = {}, None, None
+    for line in text.splitlines():
+        m = MOVE.match(line.strip())
+        if not m:
+            continue
+        w = dict((k, float(v)) for k, v in WORD.findall(m.group(2)))
+        f = w.get("F", f)
+        nz = w.get("Z", z)
+        if int(m.group(1)) == 1 and nz is not None and nz == z and nz < 0:
+            out.setdefault(round(nz, 4), set()).add(f)
+        z = nz
+    return out
+
+
+def test_first_lap_at_cut_feed_later_laps_faster():
+    text, info = outline.ramp_program(program(rect(0.5, 0.5, 4.0, 3.0)),
+                                      later_feed=30.0, **CUT)
+    by = _feeds_by_depth(text)
+    assert by[-0.0267] == {15.0}
+    assert by[-0.0533] == {30.0}
+    assert by[-0.08] == {30.0}          # incl. the levelling run
+    assert "later laps at F30" in info["summary"]
+
+
+def test_ramps_stay_at_ramp_feed_when_later_laps_are_faster():
+    text, _ = outline.ramp_program(program(rect(0.5, 0.5, 4.0, 3.0)),
+                                   later_feed=30.0, **CUT)
+    f, z = None, None
+    for line in text.splitlines():
+        m = MOVE.match(line.strip())
+        if not m:
+            continue
+        w = dict((k, float(v)) for k, v in WORD.findall(m.group(2)))
+        f = w.get("F", f)
+        nz = w.get("Z", z)
+        if int(m.group(1)) == 1 and z is not None and nz is not None and nz < z - 1e-9 and nz < 0:
+            assert f == CUT["ramp_feed"], line
+        z = nz
+
+
+def test_later_feed_defaults_to_cut_feed():
+    text, info = outline.ramp_program(program(rect(0.5, 0.5, 4.0, 3.0)), **CUT)
+    assert all(fs == {15.0} for fs in _feeds_by_depth(text).values())
+    assert "laps at F15" in info["summary"]

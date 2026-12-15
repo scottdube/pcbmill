@@ -57,3 +57,28 @@ def test_electrical_g43_follows_m0():
     lines = code.split("\n")
     i = next(n for n, l in enumerate(lines) if l.startswith("M0 "))
     assert lines[i + 1].startswith("G43 H610")
+
+
+# One program for many areas, one tool change (Scott, 2026-12-14: flamebus had
+# 10 areas = 10 tool-change prompts for 2.5 min of cutting).
+
+def test_many_regions_one_tool_change():
+    from pcbmill.auxgen import clear_gcode_many
+    sq2 = [(x + 2.0, y) for x, y in SQUARE]
+    code, regions = clear_gcode_many([SQUARE, sq2], 0.125, -0.005, 610,
+                                     electrical=True, labels=["3", "7"])
+    assert len(regions) == 2
+    assert len(re.findall(r"^M6\b", code, flags=re.M)) == 1
+    assert len(re.findall(r"^G43 H610\b", code, flags=re.M)) == 1
+    assert "(region 3:" in code and "(region 7:" in code
+    assert code.rstrip().endswith("M2")
+    xs = [float(v) for v in re.findall(r"X(-?[\d.]+)", code)]
+    assert max(xs) > 2.0                 # second square was cut
+
+
+def test_many_refuses_a_region_too_small_by_name():
+    import pytest
+    from pcbmill.auxgen import clear_gcode_many
+    tiny = [(0, 0), (0.1, 0), (0.1, 0.1), (0, 0.1)]
+    with pytest.raises(ValueError, match="region 9"):
+        clear_gcode_many([SQUARE, tiny], 0.125, -0.005, 610, labels=["1", "9"])

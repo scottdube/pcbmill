@@ -28,6 +28,11 @@ import shutil
 # the wrong file at the console.
 RUNNABLE = ["back_comp", "drill_comp", "outline_comp"]
 
+# `pcbmill clear all` output (2026-12-14). Not a regen artifact, so verify's
+# staleness check does not cover it: plan() ships it only if it was written
+# after the current probe map, i.e. compensated against the map in use.
+CLEAR_ALL = "out/%s_clear_comp.ngc"
+
 
 class DeployError(Exception):
     pass
@@ -56,6 +61,15 @@ def plan(job):
         path = job.artifact_path(name)
         if os.path.exists(path):
             items.append((path, os.path.basename(path), True))
+
+    clear = job.path(CLEAR_ALL % job.basename)
+    if os.path.exists(clear):
+        pm = job.probe_map_path
+        if pm and os.path.exists(pm) and os.path.getmtime(clear) < os.path.getmtime(pm):
+            raise DeployError(
+                "%s is older than the probe map - re-run 'pcbmill clear all ...' "
+                "so it is compensated against this map" % os.path.basename(clear))
+        items.append((clear, os.path.basename(clear), True))
 
     if not items:
         raise DeployError(
