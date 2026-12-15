@@ -20,3 +20,10 @@ depth limit (-0.05) are relative to that zero: copper more than 0.05 below it ab
 a zero below the copper drags the probe on the traverse. Make "probe down, main-page Z = 0" a
 real step. Also: typing the V-bit's node value into the MAIN-page Z DRO moves G54 (shifts every
 ETS-measured tool, e.g. the outline); electrically touched tools go in TOUCH Z on the tool page.
+
+## Probe map vs electrical touch: 0.0015 at the far corner (2026-12-15, flamebus)
+Second map (Z0 set by PathPilot's Z probe), V-bit touched off at the highest node X0.37 Y0.87:
+X2.29 Y0.57 read 0.0005 high, X3.73 Y0.12 (4.2 in away) read 0.0015 high, node re-read exact.
+The map runs low toward the far end; cause not established. With zwork -0.002 on 1 oz copper
+(0.0014) that leaves copper, so flamebus was cut at zwork -0.0035 and clear -0.0045. Always touch
+the two validate points before cutting.
