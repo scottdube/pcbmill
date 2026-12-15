@@ -10,3 +10,13 @@ with the blank thickness when the job is made.
 `probe.pad` was added to the defaults; the flamebus probe program, already run, then read STALE
 in check 8 because the params hash changed. `pcbmill probe-gen` (no --replan) rewrote it
 byte-identical to the one that ran (cmp'd) and cleared it.
+
+## Nobody sets Z0 before probing; the probe program depends on it (2026-12-15)
+Scott (flamebus, and he believes desklrd too): Z0 was never set before the probe run, though the
+program header says ZERO Z ON THE COPPER. The map is recorded against whatever G54 Z was left
+over; flamebus's copper read -0.020..-0.028, so the leftover zero happened to sit ~0.02 above
+the copper. That is fine for the map (it only needs a fixed frame) but z_safe (+0.25) and the
+depth limit (-0.05) are relative to that zero: copper more than 0.05 below it aborts G38.2, and
+a zero below the copper drags the probe on the traverse. Make "probe down, main-page Z = 0" a
+real step. Also: typing the V-bit's node value into the MAIN-page Z DRO moves G54 (shifts every
+ETS-measured tool, e.g. the outline); electrically touched tools go in TOUCH Z on the tool page.
