@@ -333,7 +333,8 @@ def create_app(jobs_root):
                                       p["target_points"],
                                       copper=((ce["x0"], ce["y0"],
                                                ce["x1"], ce["y1"])
-                                              if ce else None))
+                                              if ce else None),
+                                      pad=p.get("pad", 0.03))
             job.update_params("probe", grid)
             flash("planned %dx%d grid" % (grid["x_count"], grid["y_count"]))
         except Exception as e:

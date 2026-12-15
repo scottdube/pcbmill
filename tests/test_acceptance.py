@@ -767,3 +767,26 @@ def test_tool_audit_rejects_g37_on_the_isolation_cutter(board1):
             check(rep, 4)["details"]
     finally:
         pipeline.regenerate(board1, log=lambda *a: None)
+
+
+# 2026-12-15, flamebus: the grid hugged the blank edges (inset 0.05), so a
+# blank skewed 0.65 deg over a 4.4 in run put a probe off the edge. With
+# copper extents the grid now covers the copper + pad, never nearer an
+# edge than inset, and copper too near an edge is refused at the desk.
+FLAMEBUS_COPPER = (0.2955, 0.1792, 4.2325, 0.7658)
+
+
+def test_probe_grid_hugs_the_copper_not_the_blank():
+    g = probegen.plan_grid(0, 0, 4.528, 0.945, 0.12, 165, copper=FLAMEBUS_COPPER)
+    x1 = g["x_start"] + g["x_step"] * (g["x_count"] - 1)
+    y1 = g["y_start"] + g["y_step"] * (g["y_count"] - 1)
+    assert g["x_start"] <= 0.2955 and x1 >= 4.2325
+    assert g["y_start"] <= 0.1792 and y1 >= 0.7658
+    assert g["x_start"] >= 0.12 and g["y_start"] >= 0.12
+    assert x1 <= 4.528 - 0.12 + 1e-9 and y1 <= 0.945 - 0.12 + 1e-9
+
+
+def test_probe_grid_refuses_copper_inside_the_edge_inset():
+    near = (0.10, 0.1792, 4.2325, 0.7658)
+    with pytest.raises(ValueError, match="blank edges"):
+        probegen.plan_grid(0, 0, 4.528, 0.945, 0.12, 165, copper=near)

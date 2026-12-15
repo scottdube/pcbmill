@@ -256,7 +256,8 @@ def cmd_probe_gen(args):
         grid = probegen.plan_grid(blank["x0"], blank["y0"], blank["width"],
                                   blank["height"], p["inset"],
                                   p["target_points"],
-                                  copper=_copper_extents(job))
+                                  copper=_copper_extents(job),
+                                  pad=p.get("pad", 0.03))
         job.update_params("probe", grid)
         p = job.params["probe"]
         print("planned grid:", json.dumps(grid))

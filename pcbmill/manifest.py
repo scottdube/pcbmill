@@ -143,7 +143,11 @@ DEFAULT_PARAMS = {
         "y_start": None, "y_step": None, "y_count": None,
         "z_safe": 0.25,            # #7 - above WCS Z0
         "z_limit": -0.05,          # #8 - probe depth limit
-        "inset": 0.05,             # from copper extents when auto-gridding
+        # Closest a probe point may come to a blank edge (was 0.05 until
+        # 2026-12-15: 0.65 deg of blank skew over flamebus's 4.4 in run put
+        # a probe off the edge). 0.12 tolerates ~1.5 deg over 4.4 in.
+        "inset": 0.12,
+        "pad": 0.03,               # grid reaches this far past the copper
         "target_points": 165,
     },
     "machine": dict(MACHINE_DEFAULTS),

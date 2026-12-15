@@ -37,18 +37,54 @@ def _floor01(v):
     return math.floor(v * 100 + 1e-9) / 100
 
 
-def plan_grid(x0, y0, width, height, inset, target_points, copper=None):
-    """Choose a grid (start/step/count in X and Y) covering the inset blank
-    with roughly target_points, aspect-matched, steps floored to 0.01.
+def plan_grid(x0, y0, width, height, inset, target_points, copper=None,
+              pad=0.03):
+    """Choose a grid (start/step/count in X and Y) with roughly
+    target_points, aspect-matched, steps floored to 0.01.
 
+    inset: the closest a probe point may come to any blank edge.
     copper: optional (x0, y0, x1, y1) copper extents in G54 inches, as
-    measured by solve_offsets. When given, the grid is grown to cover the
-    copper and it is an ERROR for it not to - a grid sized only against the
-    blank has no idea where the board actually is, which is how the top edge
-    went uncovered while a row was wasted below the copper.
+    measured by solve_offsets (the isolation toolpath's reach).
+
+    With copper (2026-12-15), the grid covers the copper plus `pad`, not the
+    whole blank: the map only has to span the cuts verify checks against it,
+    and a grid hugging the blank's edges is the one a skewed blank throws
+    off. flamebus had its bottom row 0.05 in above the edge over a 4.4 in
+    run, so a blank edge rising 0.65 deg toward +X put the far probe off the
+    blank; nothing in pcbmill models skew. The same points over a smaller
+    area also make a denser map. Copper closer than `inset` to a blank edge
+    is REFUSED here, at the desk, instead of a probe missing the blank at
+    the mill.
+
+    Without copper the grid spans the inset blank, as before.
     """
-    ux = width - 2 * inset
-    uy = height - 2 * inset
+    bx1, by1 = x0 + width, y0 + height
+    if copper:
+        cx0, cy0, cx1, cy1 = copper
+        short = []
+        if cx0 < x0 + inset - 1e-9:
+            short.append("X low (copper %.4f, blank edge + inset %.4f)" % (cx0, x0 + inset))
+        if cy0 < y0 + inset - 1e-9:
+            short.append("Y low (copper %.4f, blank edge + inset %.4f)" % (cy0, y0 + inset))
+        if cx1 > bx1 - inset + 1e-9:
+            short.append("X high (copper %.4f, blank edge - inset %.4f)" % (cx1, bx1 - inset))
+        if cy1 > by1 - inset + 1e-9:
+            short.append("Y high (copper %.4f, blank edge - inset %.4f)" % (cy1, by1 - inset))
+        if short:
+            raise ValueError(
+                "probe grid cannot cover the copper and keep every probe %.3f in "
+                "from the blank edges: %s\n"
+                "  the probes nearest that edge would miss a slightly skewed "
+                "blank. Move the board in (blank dimensions / solve-offsets), or "
+                "lower probe.inset knowing the skew it then tolerates"
+                % (inset, "; ".join(short)))
+        lo_x, lo_y = max(cx0 - pad, x0 + inset), max(cy0 - pad, y0 + inset)
+        hi_x, hi_y = min(cx1 + pad, bx1 - inset), min(cy1 + pad, by1 - inset)
+    else:
+        lo_x, lo_y = x0 + inset, y0 + inset
+        hi_x, hi_y = bx1 - inset, by1 - inset
+    ux = hi_x - lo_x
+    uy = hi_y - lo_y
     if ux <= 0 or uy <= 0:
         raise ValueError("inset leaves no probe area")
     aspect = ux / uy
@@ -65,15 +101,23 @@ def plan_grid(x0, y0, width, height, inset, target_points, copper=None):
     while ny > 2 and sy * (ny - 1) > uy + 1e-9:
         ny -= 1
 
-    gx0, gy0 = x0 + inset, y0 + inset
+    gx0, gy0 = lo_x, lo_y
     if copper:
-        cx0, cy0, cx1, cy1 = copper
-        while (gx0 + sx * nx <= x0 + width - inset + 1e-9
-               and gx0 + sx * (nx - 1) < cx1 - 1e-9):
-            nx += 1
-        while (gy0 + sy * ny <= y0 + height - inset + 1e-9
-               and gy0 + sy * (ny - 1) < cy1 - 1e-9):
-            ny += 1
+        # Flooring can leave the last row short of the copper. Round the
+        # step UP instead and centre the grid on the copper, as long as it
+        # stays inside the inset blank; else keep the floored step and add
+        # rows while they fit.
+        def fit(lo, hi, n, step, e_lo, e_hi, c_hi):
+            up = math.ceil((hi - lo) / (n - 1) * 100 - 1e-6) / 100
+            span = up * (n - 1)
+            start = min(max((lo + hi) / 2 - span / 2, e_lo), e_hi - span)
+            if start >= e_lo - 1e-9:
+                return start, up, n
+            while lo + step * n <= e_hi + 1e-9 and lo + step * (n - 1) < c_hi - 1e-9:
+                n += 1
+            return lo, step, n
+        gx0, sx, nx = fit(lo_x, hi_x, nx, sx, x0 + inset, bx1 - inset, cx1)
+        gy0, sy, ny = fit(lo_y, hi_y, ny, sy, y0 + inset, by1 - inset, cy1)
         short = []
         if gx0 > cx0 + 1e-9:
             short.append("X low (grid starts %.4f, copper %.4f)" % (gx0, cx0))
