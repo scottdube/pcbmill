@@ -241,3 +241,95 @@ def test_plugin_elapsed_is_read_from_cycle_complete():
                                              "program": "spindle_warmup.ngc"})]
     assert runtime.plugin_elapsed(ev, t("09:45:30")) == 1200.0
     assert runtime.plugin_elapsed(ev, t("10:00:00")) is None
+
+
+# ---- carrier 12-18 drill: one run, four cycle pieces (SLN HA, verbatim) ----
+# PathPilot drops cycle_running at the M0 after each manual tool change;
+# Scott swaps the bit at prompt.ngc, which runs INSIDE a piece. runtimes
+# first recorded this as 3 runs, the last "0:39, ratio 0.23".
+
+DRILL = "carrier_drill_comp.ngc"
+GC = "/home/operator/gcode/NAS/gcode/"
+SUB = "/home/operator/v2.14.4/configs/tormach_mill/nc_subs/"
+
+
+def carrier_drill_history(fresh_start_at_3=False):
+    cyc = [(t("12:33:00"), "off"), (t("12:33:53"), "on"), (t("12:33:54"), "off"),
+           (t("12:33:55"), "on"), (t("12:39:44"), "off"),
+           (t("12:39:49"), "on"), (t("12:43:01"), "off"),
+           (t("12:43:02"), "on"), (t("12:43:41"), "off")]
+    spin = [(t("12:33:00"), "off"), (t("12:34:34"), "on"), (t("12:36:30"), "off"),
+            (t("12:40:20"), "on"), (t("12:41:19"), "off"),
+            (t("12:43:30"), "on"), (t("12:43:40"), "off")]
+    prog = [(t("12:33:53"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc"),
+            (t("12:33:54"), DRILL, GC + DRILL),
+            (t("12:33:55"), "g371remap.ngc", "/s/g371remap.ngc"),
+            (t("12:34:29"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc"),
+            (t("12:36:31"), "prompt.ngc", SUB + "prompt.ngc"),
+            (t("12:39:43"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc"),
+            (t("12:39:44"), DRILL, GC + DRILL),
+            (t("12:39:49"), "g371remap.ngc", "/s/g371remap.ngc"),
+            (t("12:40:11"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc"),
+            (t("12:41:20"), "prompt.ngc", SUB + "prompt.ngc"),
+            (t("12:43:01"), DRILL, GC + DRILL),
+            (t("12:43:02"), "g371remap.ngc", "/s/g371remap.ngc"),
+            (t("12:43:25"), DRILL, GC + DRILL)]
+    ev = [(t("12:33:52"), "cycle_start", {}),
+          (t("12:33:54"), "cycle_paused", {"program": DRILL}),
+          (t("12:33:55"), "cycle_resumed", {}),
+          (t("12:39:44"), "cycle_paused", {"program": DRILL}),
+          (t("12:39:49"), "cycle_resumed", {}),
+          (t("12:43:01"), "cycle_paused", {"program": DRILL}),
+          (t("12:43:02"), "cycle_start" if fresh_start_at_3 else "cycle_resumed", {}),
+          (t("12:43:41"), "cycle_complete", {"elapsed_s": 588, "program": DRILL})]
+    return {runtime.ENTITY_CYCLE: cyc, runtime.ENTITY_SPINDLE: spin,
+            runtime.ENTITY_PROGRAM: prog, runtime.ENTITY_EVENT: ev}
+
+
+def test_tool_change_pieces_are_one_run_rated_on_machine_time():
+    kept, blips = runtime.spans(carrier_drill_history(), t("13:00:00"))
+    assert blips == [] and len(kept) == 1
+    r = kept[0]
+    assert r["file"] == DRILL and r["pieces"] == 4
+    assert r["start"] == t("12:33:53") and r["end"] == t("12:43:41")
+    assert r["cycle_s"] == 1 + 349 + 192 + 39
+    assert r["prompt_s"] == (192 + 101)            # 3:12 + 1:41 at prompt.ngc
+    assert r["seconds"] == r["cycle_s"] - r["prompt_s"]
+    assert r["wall_s"] == 588 and r["plugin_elapsed_s"] == 588.0
+    assert r["spindle_s"] == 116 + 59 + 10
+    rows, problems = runtime.propose(kept, {"drill": {"seconds": 171.7,
+                                                      "reliable": True}},
+                                     names={"drill": DRILL})
+    assert problems == []
+    assert rows[0]["program"] == "drill"
+    assert rows[0]["ratio"] == pytest.approx(288 / 171.7, abs=0.002)
+
+
+def test_a_fresh_cycle_start_is_a_separate_run():
+    # paused, then a cycle_start (reset and re-run), not a resume
+    kept, _ = runtime.spans(carrier_drill_history(fresh_start_at_3=True),
+                            t("13:00:00"))
+    assert [k["pieces"] for k in kept] == [3, 1]
+    assert kept[0]["plugin_elapsed_s"] is None
+    assert kept[1]["plugin_elapsed_s"] == 588.0
+
+
+def test_merged_run_replaces_the_pieces_recorded_before(tmp_path):
+    class J:
+        def path(self, rel):
+            return str(tmp_path / rel)
+    est = {"drill": {"seconds": 171.7, "file": "out/d.ngc", "sha256": "x"}}
+    old = [span("12:33:55", "12:39:44", 116), span("12:39:49", "12:43:01", 59),
+           span("12:43:02", "12:43:41", 10)]
+    runtime.record(J(), [("drill", s) for s in old], est, "file")
+    assert len(runtime.load(J())["runs"]) == 3
+    kept, _ = runtime.spans(carrier_drill_history(), t("13:00:00"))
+    data = runtime.record(J(), [("drill", kept[0])], est, "file")
+    assert len(data["runs"]) == 1
+    run = data["runs"][0]
+    assert run["pieces"] == 4 and run["wall_s"] == 588
+    assert run["measured_s"] == 288 and run["cycle_s"] == 581
+    assert run["ratio"] == pytest.approx(288 / 171.7, abs=0.001)
+    # idempotent
+    data = runtime.record(J(), [("drill", kept[0])], est, "file")
+    assert len(data["runs"]) == 1

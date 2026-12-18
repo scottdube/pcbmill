@@ -498,26 +498,94 @@ def _on_intervals(series, end, gaps_out=None):
     return out
 
 
+PROMPT_FILE = "prompt.ngc"
+EVENT_TOL_S = 3.0
+
+
+def _event_at(events, name, when, tol=EVENT_TOL_S):
+    return any(st == name and abs((t - when).total_seconds()) <= tol
+               for t, st, _ in events or [])
+
+
+def _resumed(events, prev_end, next_start):
+    """True if the cycle that ended at prev_end was PAUSED (M0 after a
+    manual tool change, or a feed hold) and the one starting at next_start
+    RESUMED it: two pieces of one run. A cycle_complete, or a fresh
+    cycle_start, makes them separate runs."""
+    return (_event_at(events, "cycle_paused", prev_end)
+            and _event_at(events, "cycle_resumed", next_start)
+            and not _event_at(events, "cycle_complete", prev_end))
+
+
+def prompt_intervals(program_series, end):
+    """[(a, b)] while PathPilot's manual tool-change prompt (prompt.ngc) was
+    the active program: the operator swapping bits, with the cycle still
+    'running'. Carrier 12-18 drill: 3:12 and 1:41 of its 9:41."""
+    out = []
+    series = list(program_series or [])
+    for i, (t, state, _path) in enumerate(series):
+        if state == PROMPT_FILE:
+            b = series[i + 1][0] if i + 1 < len(series) else end
+            out.append((t, b))
+    return out
+
+
+def _overlap(intervals, a, b):
+    return sum(max(0.0, (min(b, d) - max(a, c)).total_seconds())
+               for c, d in intervals)
+
+
 def spans(history, end, min_seconds=10.0):
-    """Cycle-on spans with spindle-on seconds; (kept, blips)."""
+    """Program runs from the cycle sensor; (kept, blips).
+
+    One run can be several cycle_running pieces: PathPilot drops the cycle
+    at the M0 after each manual tool change, so carrier's 3-drill program
+    (12-18) read as 3 spans. Pieces joined by the plugin's cycle_paused /
+    cycle_resumed are merged into one run (issue: runtimes x3, 2026-12-18).
+
+    Per run: cycle_s = cycle-on time summed over its pieces; prompt_s = the
+    part of that spent at the tool-change prompt (the operator, not the
+    machine); seconds = cycle_s - prompt_s, the machine time the estimate
+    models and the ratio uses; wall_s = first start to last end (pauses
+    included); plugin_elapsed_s = the plugin's own figure for the run."""
     gaps = {}
     cyc = _on_intervals(history.get(ENTITY_CYCLE, []), end, gaps)
     spin = _on_intervals(history.get(ENTITY_SPINDLE, []), end)
-    kept, blips = [], []
+    events = history.get(ENTITY_EVENT)
+    prog = history.get(ENTITY_PROGRAM)
+    prompts = prompt_intervals(prog, end)
+
+    groups = []                       # [[pieces], file]
     for a, b in cyc:
-        sec = (b - a).total_seconds()
-        sp = sum(max(0.0, (min(b, d) - max(a, c)).total_seconds())
-                 for c, d in spin)
-        fname = program_at(history.get(ENTITY_PROGRAM), a)
-        rec = {"start": a, "end": b, "seconds": round(sec, 1),
+        f = program_at(prog, a)
+        if groups and _resumed(events, groups[-1][0][-1][1], a) and (
+                f is None or groups[-1][1] is None or f == groups[-1][1]):
+            groups[-1][0].append((a, b))
+            groups[-1][1] = groups[-1][1] or f
+        else:
+            groups.append([[(a, b)], f])
+
+    kept, blips = [], []
+    for pieces, fname in groups:
+        a, b = pieces[0][0], pieces[-1][1]
+        cycle_s = sum((d - c).total_seconds() for c, d in pieces)
+        prompt_s = sum(_overlap(prompts, c, d) for c, d in pieces)
+        sp = sum(_overlap(spin, c, d) for c, d in pieces)
+        first_a, first_b = pieces[0]
+        rec = {"start": a, "end": b,
+               "seconds": round(cycle_s - prompt_s, 1),
+               "cycle_s": round(cycle_s, 1),
+               "prompt_s": round(prompt_s, 1),
+               "wall_s": round((b - a).total_seconds(), 1),
+               "pieces": len(pieces),
                "spindle_s": round(sp, 1), "open": b == end, "file": fname,
                "warmup": (fname == WARMUP_FILE if fname else
                           warmup_staircase(history.get(ENTITY_RPM), a, b)),
                "max_rpm": max_rpm(history.get(ENTITY_RPM), a, b),
                "sensor_gap_s": round(sum(v for k, v in gaps.items()
                                          if a <= k <= b), 1),
-               "plugin_elapsed_s": plugin_elapsed(history.get(ENTITY_EVENT), b)}
-        (kept if sec >= min_seconds else blips).append(rec)
+               "plugin_elapsed_s": plugin_elapsed(events, b)}
+        (kept if cycle_s >= min_seconds else blips).append(rec)
     return kept, blips
 
 
@@ -706,18 +774,29 @@ def save(job, data):
     os.replace(tmp, p)
 
 
+ABOUT = (
+    "Measured run times of this job's programs, from Home Assistant. A run "
+    "is one program from cycle start to cycle_complete; PathPilot drops "
+    "binary_sensor.tormach_cycle_running at the M0 after each manual tool "
+    "change, so a run can be several pieces (merged when the plugin's "
+    "cycle_paused/cycle_resumed join them). cycle_s = cycle-on time over "
+    "the pieces; prompt_s = time at the tool-change prompt (prompt.ngc: the "
+    "operator swapping bits); measured_s = cycle_s - prompt_s, the machine "
+    "time the estimate models and the ratio uses; wall_s = first start to "
+    "last end; plugin_elapsed_s = the plugin's cycle_complete elapsed_s "
+    "(wall clock from the first cycle start). Blips under 10 s that no "
+    "pause/resume joins to a run are dropped. ran_file = "
+    "sensor.tormach_program at the start; matched_by file | estimate | "
+    "assign. estimate = pcbmill/runtime.py on the job's file at the time "
+    "of recording (sha256 recorded).")
+
+
 def record(job, matched, estimates, how):
     """matched: [(key, span) or (key, span, how)]."""
     """Append runs; a run already recorded (same program + start) is
     replaced, so re-running the same window is idempotent."""
     data = load(job)
-    data.setdefault("about", (
-        "Measured run times of this job's programs. measured = "
-        "binary_sensor.tormach_cycle_running on-span from Home Assistant "
-        "(cycle start after the tool change to program end; blips under "
-        "10 s dropped); ran_file = sensor.tormach_program at its start; "
-        "matched_by file | estimate | assign. estimate = pcbmill/runtime.py on the job's file "
-        "at the time of recording (sha256 recorded)."))
+    data["about"] = ABOUT
     runs = data.setdefault("runs", [])
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     for item in matched:
@@ -725,11 +804,16 @@ def record(job, matched, estimates, how):
         by = item[2] if len(item) > 2 and item[2] else how
         e = estimates[key]
         start = sp["start"].astimezone().isoformat(timespec="seconds")
+        end = sp["end"].astimezone().isoformat(timespec="seconds")
         rec = {
             "program": key,
             "start": start,
-            "end": sp["end"].astimezone().isoformat(timespec="seconds"),
+            "end": end,
             "measured_s": sp["seconds"],
+            "cycle_s": sp.get("cycle_s", sp["seconds"]),
+            "prompt_s": sp.get("prompt_s", 0.0),
+            "wall_s": sp.get("wall_s", sp["seconds"]),
+            "pieces": sp.get("pieces", 1),
             "spindle_s": sp["spindle_s"],
             "estimate_s": e.get("seconds"),
             "estimate_model": e.get("model"),
@@ -743,8 +827,13 @@ def record(job, matched, estimates, how):
             "matched_by": by,
             "recorded": now,
         }
+        # replace any run of this program this one overlaps: re-recording
+        # a window is idempotent, and a run once stored as pieces is
+        # replaced by the merged run
         runs[:] = [r for r in runs
-                   if not (r["program"] == key and r["start"] == start)]
+                   if not (r["program"] == key
+                           and parse_ts(r["start"]) <= sp["end"]
+                           and parse_ts(r["end"]) >= sp["start"])]
         runs.append(rec)
     runs.sort(key=lambda r: r["start"])
     save(job, data)

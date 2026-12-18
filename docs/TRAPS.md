@@ -67,3 +67,17 @@ postdrill.py numbers drills 605, 606, 607... by the order sizes are used, so car
 **T607**, which the library and PathPilot's tool table call the 1/16. The MSG named the right bit and G37
 measured what was loaded, so the cut was right; the T number was not. Fixed: drill T numbers now come
 from the tool library by size, and verify check 13 fails a mismatch. `tools.drill_t_base` is not read.
+
+## A program run is several cycle spans; the bit swap is INSIDE one (2026-12-18, carrier drill)
+`binary_sensor.tormach_cycle_running` drops at the M0 after each manual tool change and comes back
+1-5 s later, so carrier's 3-drill program read as 4 spans and `pcbmill runtimes` recorded "0:39 (x3
+runs), ratio 0.23". The obvious fix, "cutting time = sum of the spans", is wrong too: the spans sum to
+9:41 against 9:48 wall, because the operator's bit swap happens *inside* a span, at PathPilot's
+tool-change prompt (`sensor.tormach_program` = `prompt.ngc`: 3:12 and 1:41). Runs are now the pieces the
+plugin's cycle_paused/cycle_resumed join, and the ratio uses cycle-on minus prompt time (4:47).
+
+## Drill estimate reads ~1.7x low; the excess is in the holes, not the G37s (2026-12-18, carrier)
+Measured: 89 plain-G1 holes at F25 (~75 s of feed in the estimate) ran with the spindle on 3:05; the
+three G37s took ~34, 22, 23 s against 28 s each modelled. So ~1.2 s per hole is unaccounted for. Cause
+not established (Z acceleration on the short reversing G1 moves is a candidate, untested). Not yet
+folded into the estimator: one job's numbers.

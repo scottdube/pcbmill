@@ -93,9 +93,19 @@ spindle = probe; spindle spans in run order isolation, drill, clear,
 outline; within 0.6–1.7x); a warm-up there is known by its RPM staircase.
 It is a dry run until `--write`, and `--write` **refuses** an ambiguous fit
 or an unmatched span: narrow the window with `--from/--to`, or state the
-mapping with `--assign '1=probe,2=back,3=-'`. Spans under 10 s are dropped:
-each M6 is followed by M0, which ends the cycle, so the measured time starts
-at the cycle start after the tool change.
+mapping with `--assign '1=probe,2=back,3=-'`.
+
+**One program run can be several cycle spans**: PathPilot drops the cycle at
+the M0 after every manual tool change, so a 3-drill program reads as 4
+spans. Spans the plugin's `cycle_paused` / `cycle_resumed` join are one run
+(a `cycle_start` after a pause is a re-run, kept apart). The bit swap itself
+happens inside a span, at PathPilot's tool-change prompt (`prompt.ngc`), so
+each run stores `cycle_s` (cycle-on), `prompt_s` (the operator at the
+prompt), **`measured_s` = cycle_s − prompt_s** (machine time: what the
+estimate models and the ratio uses) and `wall_s` (first start to last end,
+which agrees with the plugin's `elapsed_s` to the second). Carrier's drill,
+12-18: wall 9:49, of which 4:53 at the prompt, machine 4:47 vs 2:52
+estimated. Leftover spans under 10 s are dropped.
 
 **Spindle warm-ups are logged per machine, not per job**, in
 `~/.pcbmill/warmups.json` (PathPilot `spindle_warmup.ngc`, 5 x 4 min to

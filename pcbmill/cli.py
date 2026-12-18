@@ -101,6 +101,21 @@ def _print_warmup(job=None):
             else "NO warm-up logged before it"))
 
 
+def _pieces_note(sp):
+    """' [3 pieces, tool-change prompt 4:53, wall 9:46]' for a run the cycle
+    sensor split at its tool changes; '' for a one-piece run."""
+    bits = []
+    if sp.get("pieces", 1) > 1:
+        bits.append("%d pieces" % sp["pieces"])
+    if sp.get("prompt_s"):
+        bits.append("tool-change prompt %s" % runtime.fmt_dur(sp["prompt_s"]))
+    if bits:
+        bits.append("wall %s" % runtime.fmt_dur(sp.get("wall_s")))
+        if sp.get("plugin_elapsed_s") is not None:
+            bits.append("plugin %s" % runtime.fmt_dur(sp["plugin_elapsed_s"]))
+    return "  [%s]" % ", ".join(bits) if bits else ""
+
+
 def _print_runtimes(job):
     rows = runtime.summary(job)
     if not rows:
@@ -138,11 +153,12 @@ def cmd_runtimes(args):
         if runs:
             print("recorded runs (%s):" % runtime.STORE)
             for r in runs:
-                print("  %s  %-8s %-10s %8s  est %8s  ratio %s" % (
+                print("  %s  %-8s %-10s %8s  est %8s  ratio %s%s" % (
                     r["start"][:10], r["start"][11:19], r["program"],
                     runtime.fmt_dur(r["measured_s"]),
                     runtime.fmt_dur(r["estimate_s"]),
-                    "%.2f" % r["ratio"] if r.get("ratio") else "-"))
+                    "%.2f" % r["ratio"] if r.get("ratio") else "-",
+                    _pieces_note(r)))
         else:
             print("no measured runs recorded - 'pcbmill runtimes --date "
                   "YYYY-MM-DD' reads them from Home Assistant")
@@ -198,6 +214,8 @@ def cmd_runtimes(args):
 
     print("   #  start     end       measured  spindle  proposed   est      "
           "ratio  file (HA)")
+    print("      (measured = machine time: cycle-on minus time at the "
+          "tool-change prompt)")
     for r in rows:
         sp = r["span"]
         prog = r["program"]
@@ -210,8 +228,9 @@ def cmd_runtimes(args):
             runtime.fmt_dur(sp["seconds"]), runtime.fmt_dur(sp["spindle_s"]),
             shown, runtime.fmt_dur(est),
             ("%.2f" % (sp["seconds"] / est)) if est else "-",
-            sp.get("file") or ("(no name) " + r["why"] if not prog else
-                               "(no name) by estimate")))
+            (sp.get("file") or ("(no name) " + r["why"] if not prog else
+                                "(no name) by estimate"))
+            + _pieces_note(sp)))
     if blips:
         print("  ignored blips (< %gs, the pre-M0 start before a tool change "
               "or an aborted start): %s" % (args.min_seconds, ", ".join(
