@@ -36,3 +36,7 @@ Both replaced by `pcbmill/runtime.py`; measured times are in each job's `runtime
 (`pcbmill runtimes`). The same day held an unrelated 20:00 spindle cycle (09:25) that fit the
 isolation estimate as well as the real run did: a whole-day match is ambiguous, so the matcher
 refuses it rather than picking the closer ratio.
+That 09:25 cycle was `spindle_warmup.ngc` (Scott: the first-thing warm-up; RPM 2200 → 10000 in
+4-min steps, 19:59.5). HA's `sensor.tormach_program` names the file of every run, so matching is
+by name now and the estimate fit is only the fallback. The sensor flips to PathPilot subroutines
+(`nc_subs/`, `subroutines/`) during tool changes and G37: take the last name under a `gcode/` path.

@@ -165,7 +165,8 @@ def cmd_runtimes(args):
     if not spans:
         print("  none")
         return
-    rows, problems = runtime.propose(spans, estimates)
+    names = {k: runtime.deployed_name(job, k) for k in estimates}
+    rows, problems = runtime.propose(spans, estimates, names)
 
     assigned = None
     if args.assign:
@@ -175,18 +176,22 @@ def cmd_runtimes(args):
         except ValueError as e:
             sys.exit("--assign: %s" % e)
 
-    print("   #  start     end       measured  spindle  proposed   est      ratio")
+    print("   #  start     end       measured  spindle  proposed   est      "
+          "ratio  file (HA)")
     for r in rows:
         sp = r["span"]
         prog = r["program"]
         if assigned is not None:
             prog = assigned.get(r["i"])
         est = estimates[prog]["seconds"] if prog else None
-        print("  %2d  %s  %s  %8s  %7s  %-10s %7s  %s" % (
+        shown = prog or (r["excluded"] and "(%s)" % r["excluded"]) or "-"
+        print("  %2d  %s  %s  %8s  %7s  %-10s %7s  %5s  %s" % (
             r["i"], runtime.fmt_clock(sp["start"]), runtime.fmt_clock(sp["end"]),
             runtime.fmt_dur(sp["seconds"]), runtime.fmt_dur(sp["spindle_s"]),
-            prog or "-", runtime.fmt_dur(est),
-            ("%.2f" % (sp["seconds"] / est)) if est else r["why"]))
+            shown, runtime.fmt_dur(est),
+            ("%.2f" % (sp["seconds"] / est)) if est else "-",
+            sp.get("file") or ("(no name) " + r["why"] if not prog else
+                               "(no name) by estimate")))
     if blips:
         print("  ignored blips (< %gs, the pre-M0 start before a tool change "
               "or an aborted start): %s" % (args.min_seconds, ", ".join(
@@ -206,7 +211,8 @@ def cmd_runtimes(args):
             print()
             for p in problems:
                 print("  * " + p)
-        matched = [(r["program"], r["span"]) for r in rows if r["program"]]
+        matched = [(r["program"], r["span"], r["how"]) for r in rows
+                   if r["program"]]
         how = "auto"
 
     if not args.write:

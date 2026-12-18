@@ -125,3 +125,66 @@ def test_clear_borrows_outline_t_only_for_the_outline_cutter():
     assert clear_t_number(0.125, tools, cam, given=610) == 610
     with pytest.raises(ValueError):
         clear_t_number(0.125, tools, cam)
+
+
+# --- by name (sensor.tormach_program) and the spindle warm-up -------------
+
+NAMES = {"probe": "flamebus_probe.ngc", "back": "flamebus_back_comp.ngc",
+         "drill": "flamebus_drill_comp.ngc", "clear": "flamebus_clear_comp.ngc",
+         "outline": "flamebus_outline_comp.ngc"}
+NC = "/home/operator/gcode/NAS/gcode/"
+SUB = "/home/operator/v2.14.4/configs/tormach_mill/nc_subs/"
+
+
+def named(sp, f):
+    return dict(sp, file=f, warmup=f == runtime.WARMUP_FILE)
+
+
+def test_whole_day_records_by_name_and_skips_the_warmup():
+    # Scott, 12-18: the 09:25 20:00 run "is probably the spindle warm up";
+    # HA's program sensor says spindle_warmup.ngc
+    day = ([named(OTHER_JOB, "spindle_warmup.ngc")]
+           + [named(sp, NAMES[k]) for sp, k in
+              zip(FLAMEBUS, ["probe", "probe", "back", "clear", "outline"])])
+    rows, problems = runtime.propose(day, ESTIMATES, NAMES)
+    assert problems == []
+    assert rows[0]["program"] is None and rows[0]["excluded"] == "warmup"
+    assert [r["program"] for r in rows[1:]] == ["probe", "probe", "back",
+                                                "clear", "outline"]
+    assert {r["how"] for r in rows[1:]} == {"file"}
+
+
+def test_another_jobs_file_is_excluded_not_matched():
+    # 20:00 of spindle fits flamebus's isolation, but it ran desklrd's file
+    rows, problems = runtime.propose(
+        [named(OTHER_JOB, "desklrd_back_comp.ngc")], ESTIMATES, NAMES)
+    assert rows[0]["program"] is None and rows[0]["excluded"] == "other"
+    assert problems == []
+
+
+def test_warmup_without_a_name_is_known_by_its_rpm_staircase():
+    rpm = [(t("09:25:31"), "2200"), (t("09:29:31"), "4150"),
+           (t("09:33:31"), "6100"), (t("09:37:31"), "8050"),
+           (t("09:41:30"), "10000"), (t("09:45:30"), "0")]
+    hist = {runtime.ENTITY_CYCLE: [(t("09:25:31"), "on"), (t("09:45:30"), "off")],
+            runtime.ENTITY_SPINDLE: [(t("09:25:31"), "on"), (t("09:45:30"), "off")],
+            runtime.ENTITY_RPM: rpm}
+    kept, _ = runtime.spans(hist, t("10:00:00"))
+    assert kept[0]["file"] is None and kept[0]["warmup"] is True
+    # a real cut at one speed is not a warm-up
+    hist[runtime.ENTITY_RPM] = [(t("09:25:31"), "10000"), (t("09:45:30"), "0")]
+    kept, _ = runtime.spans(hist, t("10:00:00"))
+    assert kept[0]["warmup"] is False
+
+
+def test_unnamed_spans_still_refuse_real_ambiguity():
+    # no program names (older history): fitting by estimate, as before
+    rows, problems = runtime.propose([OTHER_JOB] + FLAMEBUS, ESTIMATES, NAMES)
+    assert any(p.startswith("AMBIGUOUS") for p in problems)
+
+
+def test_program_at_skips_pathpilot_subroutines():
+    series = [(t("12:17:02"), "flamebus_back_comp.ngc", NC + "flamebus_back_comp.ngc"),
+              (t("12:18:02"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc")]
+    assert runtime.program_at(series, t("12:18:08")) == "flamebus_back_comp.ngc"
+    assert runtime.program_at(series, t("12:00:00")) is None

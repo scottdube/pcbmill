@@ -24,7 +24,11 @@ Three parts:
   a measured time is "cycle start after the tool change to program end",
   which excludes the operator's tool change.
 
-* propose - matches spans to the job's programs. It never guesses: a span
+* propose - matches spans to the job's programs. First by NAME: HA's
+  sensor.tormach_program holds the file each run used, so a span that ran
+  <basename>_back_comp.ngc is the isolation, and the spindle warm-up or
+  another job's file is left out. Only spans with no name (history from
+  before that sensor, or a gap) are fitted by estimate. It never guesses: a span
   can only match a program whose estimate it is within RATIO_BAND of and
   whose kind agrees (the probe never runs the spindle; cutting programs
   do), and two spans that both fit one program make the whole proposal
@@ -60,6 +64,16 @@ PROBE_POINT_OVERHEAD_S = 0.27
 
 ENTITY_CYCLE = "binary_sensor.tormach_cycle_running"
 ENTITY_SPINDLE = "binary_sensor.tormach_spindle"
+# The loaded program (state = file name, attribute path = full path). It
+# flips to PathPilot's own subroutines (nc_subs/, subroutines/) during tool
+# changes and G37; only paths under a gcode/ folder are user programs.
+ENTITY_PROGRAM = "sensor.tormach_program"
+ENTITY_RPM = "sensor.tormach_spindle_rpm"
+
+# PathPilot's warm-up (Examples/spindle_warmup.ngc): 1100MX 5 x 4 min
+# stepping to 10k RPM, 20:00 (12-15: 19:59.5, 2200/4150/6100/8050/10000).
+# Run before the first job after the machine sat; never part of a job.
+WARMUP_FILE = "spindle_warmup.ngc"
 
 # measured / estimated outside this band = not a match
 RATIO_BAND = (0.6, 1.7)
@@ -119,6 +133,18 @@ def job_programs(job):
                 out.append(("outline", p))
                 break
     return out
+
+
+def deployed_name(job, key):
+    """The file name a program runs under on the controller (deploy.py)."""
+    b = job.basename
+    if key == "probe":
+        return "%s_probe.ngc" % b
+    if key.startswith("clear-area"):
+        return "clear_area%s_comp.ngc" % key[len("clear-area"):]
+    art = {"back": "back_comp", "drill": "drill_comp", "outline": "outline_comp",
+           "clear": "clear_comp"}.get(key, key)
+    return "%s_%s.ngc" % (b, art)
 
 
 def label(key):
@@ -321,29 +347,74 @@ def ha_config():
     return url.rstrip("/"), token
 
 
-def fetch_history(start, end, entities=(ENTITY_CYCLE, ENTITY_SPINDLE)):
-    """{entity_id: [(datetime_utc, state), ...]} from HA's REST history."""
+def _ha_get(path, params):
     import urllib.parse
     import urllib.request
     url, token = ha_config()
-    q = urllib.parse.urlencode({
-        "filter_entity_id": ",".join(entities),
-        "end_time": end.astimezone(dt.timezone.utc).isoformat(),
-        "minimal_response": "", "no_attributes": "",
-    })
     req = urllib.request.Request(
-        "%s/api/history/period/%s?%s"
-        % (url, urllib.parse.quote(start.astimezone(dt.timezone.utc).isoformat()), q),
+        "%s%s?%s" % (url, path, urllib.parse.urlencode(params)),
         headers={"Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=20) as r:
-        data = json.load(r)
+        return json.load(r)
+
+
+def _period(start):
+    import urllib.parse
+    return "/api/history/period/" + urllib.parse.quote(
+        start.astimezone(dt.timezone.utc).isoformat())
+
+
+def fetch_history(start, end):
+    """{entity_id: [(datetime_utc, state), ...]} from HA's REST history.
+
+    ENTITY_PROGRAM comes as [(t, file, path)] and from 12 h before start,
+    so a program loaded well before the window is still known.
+    """
+    end_utc = end.astimezone(dt.timezone.utc).isoformat()
     out = {}
+    data = _ha_get(_period(start), {
+        "filter_entity_id": ",".join((ENTITY_CYCLE, ENTITY_SPINDLE, ENTITY_RPM)),
+        "end_time": end_utc, "minimal_response": "", "no_attributes": ""})
     for series in data:
-        if not series:
-            continue
-        eid = series[0]["entity_id"]
-        out[eid] = [(parse_ts(s["last_changed"]), s["state"]) for s in series]
+        if series:
+            out[series[0]["entity_id"]] = [(parse_ts(x["last_changed"]), x["state"])
+                                           for x in series]
+    data = _ha_get(_period(start - dt.timedelta(hours=12)), {
+        "filter_entity_id": ENTITY_PROGRAM, "end_time": end_utc})
+    for series in data:
+        if series:
+            out[ENTITY_PROGRAM] = [(parse_ts(x["last_changed"]), x["state"],
+                                    (x.get("attributes") or {}).get("path") or "")
+                                   for x in series]
     return out
+
+
+def program_at(series, when):
+    """File name of the user program loaded at `when` (None if unknown)."""
+    name = None
+    for t, state, path in series or []:
+        if t > when + dt.timedelta(seconds=1):
+            break
+        if "/gcode/" in path and state.lower().endswith((".ngc", ".nc", ".tap")):
+            name = state
+    return name
+
+
+def warmup_staircase(rpm_series, a, b):
+    """True if the RPM climbs through >= 4 rising steps to >= 9000 inside
+    [a, b]: the warm-up's signature, for spans with no program name."""
+    levels = []
+    for t, st in rpm_series or []:
+        if t < a - dt.timedelta(seconds=1) or t > b:
+            continue
+        try:
+            v = float(st)
+        except ValueError:
+            continue
+        if v > 0 and (not levels or v != levels[-1]):
+            levels.append(v)
+    rising = sum(1 for x, y in zip(levels, levels[1:]) if y > x)
+    return rising >= 4 and bool(levels) and max(levels) >= 9000
 
 
 def parse_ts(s):
@@ -374,8 +445,11 @@ def spans(history, end, min_seconds=10.0):
         sec = (b - a).total_seconds()
         sp = sum(max(0.0, (min(b, d) - max(a, c)).total_seconds())
                  for c, d in spin)
+        fname = program_at(history.get(ENTITY_PROGRAM), a)
         rec = {"start": a, "end": b, "seconds": round(sec, 1),
-               "spindle_s": round(sp, 1), "open": b == end}
+               "spindle_s": round(sp, 1), "open": b == end, "file": fname,
+               "warmup": (fname == WARMUP_FILE if fname else
+                          warmup_staircase(history.get(ENTITY_RPM), a, b))}
         (kept if sec >= min_seconds else blips).append(rec)
     return kept, blips
 
@@ -395,7 +469,7 @@ def span_kind(sp):
     return "probe" if sp["spindle_s"] < 1.0 else "cut"
 
 
-def propose(span_list, estimates):
+def propose(span_list, estimates, names=None):
     """Match spans to programs. Returns (rows, problems).
 
     rows: one per span: {"i", "span", "program" or None, "ratio", "why"}.
@@ -407,14 +481,34 @@ def propose(span_list, estimates):
     matched then the closeness of ratio. If any matched program has another
     cutting span in the window that also fits it, the result is AMBIGUOUS.
     """
-    rows = [{"i": i + 1, "span": sp, "program": None, "ratio": None, "why": ""}
+    rows = [{"i": i + 1, "span": sp, "program": None, "ratio": None, "why": "",
+             "how": None, "excluded": None}
             for i, sp in enumerate(span_list)]
     problems = []
+
+    # 1. By name: HA's sensor.tormach_program says which file ran. A
+    #    warm-up or another job's file is simply not this job: excluded,
+    #    not a problem. Only spans with no name fall through to fitting.
+    by_file = {v: k for k, v in (names or {}).items()}
+    for row in rows:
+        sp = row["span"]
+        if sp.get("warmup"):
+            row["excluded"] = "warmup"
+            row["why"] = ("spindle warm-up (%s)" % sp["file"] if sp.get("file")
+                          else "spindle warm-up (RPM staircase)")
+        elif sp.get("file") and sp["file"] in by_file:
+            row["program"] = by_file[sp["file"]]
+            row["how"] = "file"
+            row["why"] = "ran %s" % sp["file"]
+        elif sp.get("file"):
+            row["excluded"] = "other"
+            row["why"] = "not this job: %s" % sp["file"]
+    pending = [r for r in rows if not r["program"] and not r["excluded"]]
 
     est_s = {k: (e.get("seconds") if e.get("reliable") else None)
              for k, e in estimates.items()}
 
-    for row in rows:
+    for row in pending:
         sp = row["span"]
         if span_kind(sp) != "probe":
             continue
@@ -422,13 +516,14 @@ def propose(span_list, estimates):
             row["why"] = "no spindle, but the job has no probe program"
         elif _ratio_ok(sp["seconds"], est_s["probe"]):
             row["program"] = "probe"
+            row["how"] = "estimate"
             row["why"] = "no spindle; fits the probe estimate"
         else:
             row["why"] = ("no spindle, but %.2fx the probe estimate"
                           % (sp["seconds"] / est_s["probe"]) if est_s["probe"]
                           else "no spindle; probe estimate unavailable")
 
-    cut_rows = [r for r in rows if span_kind(r["span"]) == "cut"]
+    cut_rows = [r for r in pending if span_kind(r["span"]) == "cut"]
     progs = sorted([k for k in estimates if kind(k) == "cut"], key=_order_index)
 
     # DP over (span i, program j): ordered, each used at most once.
@@ -460,6 +555,7 @@ def propose(span_list, estimates):
     for i, j in pairs:
         r = cut_rows[i]
         r["program"] = progs[j]
+        r["how"] = "estimate"
         r["why"] = "spindle; in order; fits the estimate"
     # Ambiguous = some other ordered assignment matches just as many spans
     # without this pair, i.e. order + estimate did not decide it. (Two
@@ -482,7 +578,10 @@ def propose(span_list, estimates):
 
     for r in rows:
         if r["program"]:
-            r["ratio"] = round(r["span"]["seconds"] / est_s[r["program"]], 3)
+            e = est_s.get(r["program"])
+            r["ratio"] = round(r["span"]["seconds"] / e, 3) if e else None
+        elif r["excluded"]:
+            pass
         else:
             problems.append("span %d (%s, %s) is unmatched: %s"
                             % (r["i"], fmt_clock(r["span"]["start"]),
@@ -541,6 +640,7 @@ def save(job, data):
 
 
 def record(job, matched, estimates, how):
+    """matched: [(key, span) or (key, span, how)]."""
     """Append runs; a run already recorded (same program + start) is
     replaced, so re-running the same window is idempotent."""
     data = load(job)
@@ -548,11 +648,14 @@ def record(job, matched, estimates, how):
         "Measured run times of this job's programs. measured = "
         "binary_sensor.tormach_cycle_running on-span from Home Assistant "
         "(cycle start after the tool change to program end; blips under "
-        "10 s dropped). estimate = pcbmill/runtime.py on the job's file "
+        "10 s dropped); ran_file = sensor.tormach_program at its start; "
+        "matched_by file | estimate | assign. estimate = pcbmill/runtime.py on the job's file "
         "at the time of recording (sha256 recorded)."))
     runs = data.setdefault("runs", [])
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    for key, sp in matched:
+    for item in matched:
+        key, sp = item[0], item[1]
+        by = item[2] if len(item) > 2 and item[2] else how
         e = estimates[key]
         start = sp["start"].astimezone().isoformat(timespec="seconds")
         rec = {
@@ -568,7 +671,8 @@ def record(job, matched, estimates, how):
                       if e.get("seconds") else None),
             "file": e.get("file"),
             "file_sha256": e.get("sha256"),
-            "matched_by": how,
+            "ran_file": sp.get("file"),
+            "matched_by": by,
             "recorded": now,
         }
         runs[:] = [r for r in runs

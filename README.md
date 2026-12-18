@@ -67,17 +67,21 @@ other jobs' `runtimes.json`) before quoting a time. flamebus (2026-12-15) is
 the first record: isolation 21:15 measured vs 20:36 estimated (1.03).
 
 The measured time comes from Home Assistant's
-`binary_sensor.tormach_cycle_running` (to the second) and
-`binary_sensor.tormach_spindle`. After a cut, run `pcbmill runtimes --date
-<day>` in the job: it lists that day's cycle spans and proposes which program
-each was (no spindle = probe; spindle spans in run order isolation, drill,
-clear, outline; each within 0.6–1.7x its estimate). It is a dry run until
-`--write`, and `--write` **refuses** when the proposal is ambiguous (another
-span fits the same program, e.g. another job cut the same day) or a span is
-unmatched: narrow the window with `--from/--to`, or state the mapping with
-`--assign '1=probe,2=back,3=-'`. Spans under 10 s are dropped: each M6 is
-followed by M0, which ends the cycle, so the measured time starts at the
-cycle start after the tool change.
+`binary_sensor.tormach_cycle_running` (to the second), and
+`sensor.tormach_program` says which file each run used. After a cut, run
+`pcbmill runtimes --date <day>` in the job: it lists that day's cycle spans
+with the file that ran, and matches the job's programs **by file name**
+(`<basename>_probe.ngc`, `<basename>_back_comp.ngc`, ...). The spindle
+warm-up (`spindle_warmup.ngc`, 5 x 4 min to 10k RPM, 20:00) and other jobs'
+files are labelled and left out, so a whole day records without narrowing.
+Spans with no file name (history gaps) fall back to fitting by estimate (no
+spindle = probe; spindle spans in run order isolation, drill, clear,
+outline; within 0.6–1.7x); a warm-up there is known by its RPM staircase.
+It is a dry run until `--write`, and `--write` **refuses** an ambiguous fit
+or an unmatched span: narrow the window with `--from/--to`, or state the
+mapping with `--assign '1=probe,2=back,3=-'`. Spans under 10 s are dropped:
+each M6 is followed by M0, which ends the cycle, so the measured time starts
+at the cycle start after the tool change.
 
 The estimate (`pcbmill/runtime.py`) is path ÷ feed + rapids (300 ipm X/Y,
 230 Z) + G4 dwells + 28 s per G37. The probe program is modelled from its
