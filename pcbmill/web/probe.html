@@ -66,6 +66,16 @@ Carry the file to PathPilot, run it with the probe as T99/H99, then bring back
 metric — span is not. Limits: RMS &gt; 0.5 thou or any point &gt; 1.5 thou off its
 neighbours = red flag before cutting.</p>
 {% endif %}
+{% if map_svg %}
+<h2>Map picture</h2>
+<p class="dim small">Probed heights (yellow = high = nearer the cutter), the board edge from
+Edge.Cuts in white, and every cutting point outside the map in red (orange = the profile,
+which runs outside the board by design). A board edge or red dots off the coloured area:
+re-plan the grid before cutting. <span class="mono">probe/probe-map.svg</span></p>
+<a href="{{ url_for('job_file', name=job.data.name, rel='probe/probe-map.svg') }}" target="_blank">
+<img src="{{ url_for('job_file', name=job.data.name, rel='probe/probe-map.svg') }}?v={{ map_svg_v }}"
+     alt="probe map" style="max-width:100%;border:1px solid #ccc"></a>
+{% endif %}
 <p>
   <a class="btn" href="{{ url_for('viewer') }}" target="_blank">Open surface viewer ↗</a>
   <a class="btn" href="{{ url_for('job_file', name=job.data.name, rel=pm.file, dl=1) }}">Download map</a>

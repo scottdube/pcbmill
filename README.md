@@ -50,6 +50,7 @@ pcbmill frame 4.3372 3.2478 --verify   # fixed frame from the KiCad-page
 pcbmill solve-offsets          # measurement-based placement solver
 pcbmill probe-gen              # emit smartprobe program (frozen motion + config)
 pcbmill probe-import --from-mill        # fetch the log off the controller, QA: span, plane, roughness
+pcbmill probe-map              # (re)draw probe/probe-map.svg (import + regen do it too)
 pcbmill touchoff               # highest-node touch-off + validation nodes
 pcbmill regen                  # the WHOLE chain, then verify
 pcbmill verify                 # 10-check suite; blocks "job ready" on FAIL
@@ -57,6 +58,19 @@ pcbmill runsheet               # printable operator sheet
 pcbmill runtimes               # estimate vs MEASURED time per program (below)
 pcbmill runtimes --date 2026-12-15 --from 10:30 --to 13:30 [--write]
 ```
+
+## Probe map picture
+
+`probe-import` (CLI and web) writes **`probe/probe-map.svg`**, shown on the
+web Probe page: the probed heights as a viridis field (yellow = high =
+nearer the cutter; grey = not probed, never extrapolated), the probe points,
+min/max circled in thou, the blank, the **board edge from the job's own
+`.kicad_pcb` Edge.Cuts** (same mirrored transform as `regions`/`clear`), a
+colour bar, and the QA numbers. Every cutting point outside the map, where
+applymap clamps (verify check 6), is a dot: **red** for isolation/drill/clear,
+**orange** for the profile, which runs outside the board by design. `regen`
+redraws it, since the dots follow the toolpaths. The point of it: see that
+the board sits on the map before cycle start.
 
 ## Run times: look here before estimating
 

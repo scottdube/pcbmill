@@ -37,6 +37,30 @@ def _inside(pt, poly):
     return c
 
 
+def _arc3(a, m, b, seg_mm):
+    """Polyline through a 3-point arc (start, mid, end)."""
+    ax, ay = a
+    bx, by = m
+    cx, cy = b
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return [a, b]
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    t0 = math.atan2(ay - uy, ax - ux)
+    tm = math.atan2(by - uy, bx - ux)
+    t1 = math.atan2(cy - uy, cx - ux)
+    two = 2 * math.pi
+    ccw = (tm - t0) % two < (t1 - t0) % two        # mid lies on the CCW way
+    sweep = (t1 - t0) % two if ccw else -((t0 - t1) % two)
+    n = max(8, int(abs(sweep) * r / seg_mm))
+    return [(ux + r * math.cos(t0 + sweep * k / n),
+             uy + r * math.sin(t0 + sweep * k / n)) for k in range(n + 1)]
+
+
 class Board:
     def __init__(self, path):
         self.path = path
@@ -87,6 +111,53 @@ class Board:
 
     def drilled_pads(self):
         return [p for p in self.pads() if p["drill_mm"]]
+
+    # ------------------------------------------------------------ board edge
+
+    def edge_cuts(self, seg_mm=0.5):
+        """Board-level Edge.Cuts graphics as polylines, KiCad mm.
+
+        gr_line / gr_rect / gr_poly / gr_circle / gr_arc (start-mid-end, the
+        KiCad 7+ form). Circles and arcs are tessellated at ~seg_mm chords.
+        Footprint-embedded edges (fp_*) are not read.
+        """
+        out = []
+        num = r"(-?[\d.]+)"
+        for m in re.finditer(r"\(gr_(line|rect|poly|circle|arc)\b", self.text):
+            blk = _block(self.text, m.start())
+            if '"Edge.Cuts"' not in blk:
+                continue
+            kind = m.group(1)
+
+            def pt(tag):
+                g = re.search(r"\(%s\s+%s\s+%s\)" % (tag, num, num), blk)
+                return (float(g.group(1)), float(g.group(2))) if g else None
+            if kind == "line":
+                a, b = pt("start"), pt("end")
+                if a and b:
+                    out.append([a, b])
+            elif kind == "rect":
+                a, b = pt("start"), pt("end")
+                if a and b:
+                    out.append([a, (b[0], a[1]), b, (a[0], b[1]), a])
+            elif kind == "poly":
+                pts = [(float(x), float(y)) for x, y in
+                       re.findall(r"\(xy\s+%s\s+%s\)" % (num, num), blk)]
+                if pts:
+                    out.append(pts + [pts[0]])
+            elif kind == "circle":
+                c, e = pt("center"), pt("end")
+                if c and e:
+                    r = math.hypot(e[0] - c[0], e[1] - c[1])
+                    n = max(24, int(2 * math.pi * r / seg_mm))
+                    out.append([(c[0] + r * math.cos(2 * math.pi * k / n),
+                                 c[1] + r * math.sin(2 * math.pi * k / n))
+                                for k in range(n + 1)])
+            elif kind == "arc":
+                a, mid, b = pt("start"), pt("mid"), pt("end")
+                if a and mid and b:
+                    out.append(_arc3(a, mid, b, seg_mm))
+        return out
 
     # ------------------------------------------------------------ rule areas
 

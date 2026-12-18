@@ -535,6 +535,24 @@ def cmd_probe_import(args):
     print(json.dumps(qa, indent=2))
     if not qa["ok"]:
         print("*** RED FLAGS above - do not cut before investigating ***")
+    _draw_map(job)
+
+
+def _draw_map(job):
+    """probe/probe-map.svg; a failure to draw never fails the import."""
+    from . import probesvg
+    try:
+        out, n_out = probesvg.write_for_job(job)
+    except Exception as e:  # noqa: BLE001
+        print("map picture not drawn: %s" % e)
+        return
+    print("map picture: %s" % out)
+    if n_out:
+        print("  %d toolpath points fall OUTSIDE the map (red/orange dots)" % n_out)
+
+
+def cmd_probe_map(args):
+    _draw_map(_job(args))
 
 
 def cmd_touchoff(args):
@@ -569,6 +587,8 @@ def cmd_solve_offsets(args):
 def cmd_regen(args):
     job = _job(args)
     pipeline.regenerate(job)
+    if job.probe_map_path:
+        _draw_map(job)          # the outside-map dots follow the toolpaths
     print("regenerated; running verification...")
     rep = verify.run(job, deep=not args.quick)
     _print_report(rep)
@@ -777,6 +797,10 @@ def main(argv=None):
     s.add_argument("--from-mill", action="store_true",
                    help="fetch the log from the controller over SSH first")
     s.set_defaults(fn=cmd_probe_import)
+
+    s = sub.add_parser("probe-map", help="(re)draw probe/probe-map.svg: heights, "
+                       "board edge, toolpath outside the map")
+    s.set_defaults(fn=cmd_probe_map)
 
     s = sub.add_parser("touchoff", help="touch-off assistant (FR4.4)")
     s.set_defaults(fn=cmd_touchoff)

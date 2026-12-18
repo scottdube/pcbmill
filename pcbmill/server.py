@@ -318,8 +318,12 @@ def create_app(jobs_root):
             except ValueError:
                 touch = None
         prog_exists = os.path.exists(job.artifact_path("probe_program"))
+        svg = job.path("probe/probe-map.svg")
+        has_svg = bool(pm) and os.path.exists(svg)
         return render_template("probe.html", pm=pm, touch=touch,
-                               prog_exists=prog_exists, **ctx(job, "probe"))
+                               prog_exists=prog_exists, map_svg=has_svg,
+                               map_svg_v=int(os.path.getmtime(svg)) if has_svg else 0,
+                               **ctx(job, "probe"))
 
     @app.post("/job/<name>/probe/plan")
     def job_probe_plan(name):
@@ -376,6 +380,14 @@ def create_app(jobs_root):
             job.set_probe_map(src, qa=qa)
             flash("map imported: %d points%s"
                   % (qa["points"], "" if qa["ok"] else " - RED FLAGS, see QA"))
+            from . import probesvg
+            try:
+                _, n_out = probesvg.write_for_job(job)
+                if n_out:
+                    flash("%d toolpath points fall outside the map - see the "
+                          "red/orange dots on the map picture" % n_out)
+            except Exception as e:  # the picture must never block an import
+                flash("map picture not drawn: %s" % e)
         except Exception as e:
             flash("import failed: %s" % e)
         return redirect(url_for("job_probe", name=name))
@@ -393,6 +405,12 @@ def create_app(jobs_root):
             pipeline.regenerate(job, log=lambda *a: None)
             verify.run(job, deep=True)
             flash("regenerated + verified")
+            if job.probe_map_path:
+                from . import probesvg
+                try:
+                    probesvg.write_for_job(job)
+                except Exception as e:  # never block a regen on the picture
+                    flash("map picture not redrawn: %s" % e)
         except Exception as e:
             traceback.print_exc()
             flash("regeneration failed: %s" % e)
@@ -558,8 +576,11 @@ def create_app(jobs_root):
         full = os.path.abspath(job.path(rel))
         if not full.startswith(job.root) or not os.path.isfile(full):
             abort(404)
+        # an SVG/PNG must carry its own type or an <img> will not show it
+        mime = {".svg": "image/svg+xml", ".png": "image/png"}.get(
+            os.path.splitext(full)[1].lower(), "text/plain")
         return send_file(full, as_attachment="dl" in request.args,
-                         mimetype="text/plain")
+                         mimetype=mime)
 
     return app
 
