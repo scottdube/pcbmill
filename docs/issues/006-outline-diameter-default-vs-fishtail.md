@@ -42,7 +42,20 @@ and in the operator MSG line, so the tool-change prompt named the wrong cutter.
   pass. Tests: `tests/test_outline_ramp.py`. The desklrd copy of the
   eyes-carrier script was deleted unused.
 
+- **Defaults changed to 0.0945 / 615 (2026-12-18).** The carrier job hit the
+  0.125 default again on 12-18. `manifest.py` now defaults
+  `cam.outline_tool_diameter` 0.0945 and `tools.outline_t_number` 615. Every
+  job stores its own params at creation, so this reaches new jobs only: no
+  existing job changed or went stale (all seven under `~/PCBMill` checked;
+  `Testing 123`, `deskv1` and `geoauxv2` keep 0.125).
+- **Knock-on fixed with it:** `pcbmill clear` (and the web aux form) took its T
+  number from `tools.outline_t_number` whatever `--tool` said. With 615 as the
+  default, a 1/8 clear would prompt T615 and G37/G43 the fishtail's length slot.
+  `auxgen.clear_t_number` now borrows the outline's T number only when the
+  clear's diameter equals the outline cutter's; otherwise `--tool-number` is
+  required (the web form's T field is now blank). flamebus's clear was already
+  given T610 explicitly.
+
 ## Still open
 
-- Whether the defaults should be 0.0945 / 615 (left at 0.125 / 610).
 - 5° confirmed by Scott 2026-12-08 ("Keep 5°"), not yet cut. The first board at it is desklrd.

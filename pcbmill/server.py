@@ -501,7 +501,8 @@ def create_app(jobs_root):
                 map_bounds = e
             code, region = auxgen.clear_gcode(
                 poly, float(f["tool_diameter"]), float(f["depth"]),
-                int(f.get("t_number") or job.params["tools"]["outline_t_number"]),
+                auxgen.clear_t_number(f["tool_diameter"], job.params["tools"],
+                                      cam, f.get("t_number")),
                 map_bounds=map_bounds,
                 ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0))
             out = job.path("out/clear_area%d.ngc" % idx)

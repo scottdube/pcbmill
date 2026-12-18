@@ -147,6 +147,26 @@ def _span_at_y(region, y):
     return None if hi - lo < 1e-6 else (lo, hi)
 
 
+def clear_t_number(tool_diameter, tools, cam, given=None):
+    """T number for a clear: the one given, else the outline cutter's - but
+    only when the clear IS the outline cutter (same diameter).
+
+    The outline default became T615, the 0.0945 fishtail (issue 006,
+    2026-12-18). The clear used to borrow outline_t_number whatever --tool
+    said, so a 1/8 clear on such a job would prompt "T615" for a 0.125 end
+    mill and G37/G43 the wrong length slot.
+    """
+    if given:
+        return int(given)
+    od = cam.get("outline_tool_diameter")
+    if od is not None and abs(float(tool_diameter) - od) < 1e-4:
+        return tools["outline_t_number"]
+    raise ValueError(
+        "give the clear's T number: a %.4f in cutter is not the outline "
+        "cutter (%.4f in, T%d)" % (float(tool_diameter), od or 0,
+                                   tools["outline_t_number"]))
+
+
 def clear_gcode(poly, tool_diameter, depth, t_number, map_bounds=None,
                 stepover_frac=0.5, rpm=10000, feed=15.0, plunge=5.0,
                 safe_z=0.1, ets_bias=0.0, electrical=False):

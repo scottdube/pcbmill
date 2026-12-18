@@ -3,6 +3,7 @@
 import os
 import time
 
+from . import runtime
 from .gcodeio import GCodeAnalysis
 from .probegen import ProbeMap
 
@@ -13,7 +14,28 @@ def build(job):
     cam = p["cam"]
     tools = p["tools"]
     m = p["machine"]
-    corner = m["runtime_corner_factor"]
+
+    # Estimate per program from runtime.py (path / feed + rapids + G37),
+    # and the latest measured run from the job's runtimes.json. The old
+    # "path / feed x 1.4 corner factor" read 29 min for flamebus's isolation;
+    # it took 21:15 (2026-12-15), 1.03x the new estimate.
+    times = {r["program"]: r for r in runtime.summary(job)}
+
+    def timing(key):
+        t = times.get(key) or {}
+        est = t.get("estimate_s")
+        return {
+            "estimate_txt": runtime.fmt_dur(est) if est else None,
+            "measured_txt": (runtime.fmt_dur(t["measured_s"])
+                             if t.get("measured_s") else None),
+            "runtime_min": round(est / 60.0, 1) if est else None,
+            "estimate_s": est,
+            "measured_s": t.get("measured_s"),
+            "measured_on": (t.get("measured_on") or "")[:10] or None,
+            "ratio": t.get("ratio"),
+            "runs": t.get("runs", 0),
+            "file_changed": t.get("file_changed", False),
+        }
 
     ops = []
     probe_prog = job.artifact_path("probe_program")
@@ -24,25 +46,24 @@ def build(job):
             "sha256": (job.data["artifacts"].get("probe_program") or {}).get("sha256", "-"),
             "tool": "Probe", "t_number": m["probe_tool"],
             "touch_off": "probe loaded as T%d/H%d" % (m["probe_tool"], m["probe_h"]),
-            "runtime_min": None,
             "note": "Z0 = electrical touch on the COPPER; run smartprobe, then IMPORT probe-results.ngc into the job",
+            **timing("probe"),
         })
 
-    def add_gcode_op(art, label, tool_label, t_number, touch_off, feed):
-        path = job.artifact_path(art)
+    def add_gcode_op(art, label, tool_label, t_number, touch_off, key,
+                     path=None, sha=None):
+        path = path or job.artifact_path(art)
         if not os.path.exists(path):
             return
         rec = job.data["artifacts"].get(art) or {}
-        ana = GCodeAnalysis(path)
-        runtime = (ana.path_length_cut / feed * corner * 60.0) if feed else None
         ops.append({
             "op": label,
             "file": os.path.basename(path),
-            "sha256": rec.get("sha256", "UNRECORDED"),
+            "sha256": sha or rec.get("sha256", "UNRECORDED"),
             "tool": tool_label, "t_number": t_number,
             "touch_off": touch_off,
-            "runtime_min": round(runtime / 60.0, 1) if runtime else None,
             "note": "",
+            **timing(key),
         })
 
     add_gcode_op("back_comp", "Isolation milling",
@@ -50,18 +71,27 @@ def build(job):
                  "ELECTRICAL touch-off - MANDATORY for the isolation cutter "
                  "(ETS reads +%.1f thou high vs work frame)"
                  % (m["ets_frame_offset_in"] * 1000),
-                 cam["mill_feed"])
+                 "back")
     add_gcode_op("drill_comp", "Drilling",
                  "drills T%d+" % tools["drill_t_base"], tools["drill_t_base"],
                  "G37/ETS in-program (acceptable for drills)",
-                 cam["drill_feed"])
+                 "drill")
+    clear = job.path("out/%s_clear_comp.ngc" % job.basename)
+    if os.path.exists(clear):
+        # T number as written: clear's --tool-number may differ from outline's
+        clear_t = (GCodeAnalysis(clear).tools or [tools["outline_t_number"]])[0]
+        add_gcode_op(None, "Keepout clear", "flat end mill (pcbmill clear all)",
+                     clear_t,
+                     "as written in the program header (G37 + ETS-bias depth, "
+                     "or electrical)", "clear", path=clear,
+                     sha=runtime._sha256(clear))
     if cam.get("outline_enabled"):
         add_gcode_op("outline_comp", "Outline / edge cuts",
                      "profile cutter, ramped %d-pass, later laps x%g feed"
                      % (cam["outline_passes"], cam.get("outline_later_feed_factor", 1.0)),
                      tools["outline_t_number"],
                      "G37/ETS in-program (4.1 thou bias is nothing on a through cut)",
-                     cam["outline_feed"])
+                     "outline")
 
     touch = None
     if job.probe_map_path and os.path.exists(job.probe_map_path):
@@ -90,6 +120,21 @@ def build(job):
     }
 
 
+def runtime_text(op):
+    """'est 20:36  measured 21:15 on 2026-12-15 (1.03x)'"""
+    est = op.get("estimate_s")
+    t = "est %s" % (runtime.fmt_dur(est) if est else "-")
+    if op.get("measured_s"):
+        t += "   measured %s on %s (%.2fx%s)%s" % (
+            runtime.fmt_dur(op["measured_s"]), op["measured_on"],
+            op["ratio"] or 0,
+            ", %d runs, latest" % op["runs"] if op.get("runs", 0) > 1 else "",
+            "  file changed since" if op.get("file_changed") else "")
+    else:
+        t += "   measured: none yet (pcbmill runtimes --date ...)"
+    return t
+
+
 def to_text(sheet):
     L = []
     L.append("RUN SHEET - %s        (generated %s)" % (sheet["job"], sheet["generated"]))
@@ -102,9 +147,7 @@ def to_text(sheet):
         L.append("   sha256    : %s" % op["sha256"][:16])
         L.append("   tool      : %s   T%s" % (op["tool"], op["t_number"]))
         L.append("   touch-off : %s" % op["touch_off"])
-        if op["runtime_min"]:
-            L.append("   runtime   : ~%.0f min (path/feed x %s corner factor)"
-                     % (op["runtime_min"], 1.4))
+        L.append("   runtime   : " + runtime_text(op))
         if op["note"]:
             L.append("   note      : %s" % op["note"])
         L.append("")

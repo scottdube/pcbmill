@@ -5,7 +5,8 @@ import json
 import os
 import sys
 
-from . import camconfig, deploy as deploy_mod, pipeline, probegen, runsheet, verify
+from . import (camconfig, deploy as deploy_mod, pipeline, probegen, runsheet,
+               runtime, verify)
 from .excellon import DrillFile
 from .kicadpcb import Board
 from .manifest import ARTIFACTS, Job
@@ -77,6 +78,153 @@ def cmd_status(args):
               % ("READY" if v["ready"] else "NOT READY", v["ran"]))
     else:
         print("verification: never run")
+    _print_runtimes(job)
+
+
+def _print_runtimes(job):
+    rows = runtime.summary(job)
+    if not rows:
+        return
+    print("run times (estimate from the G-code; measured from HA, "
+          "'pcbmill runtimes'):")
+    print("  %-14s %-30s %9s %9s %7s  %s" % ("program", "file", "estimate",
+                                            "measured", "ratio", "measured on"))
+    for r in rows:
+        print("  %-14s %-30s %9s %9s %7s  %s%s" % (
+            r["program"], r["file"], runtime.fmt_dur(r["estimate_s"]),
+            runtime.fmt_dur(r["measured_s"]),
+            "%.2f" % r["ratio"] if r["ratio"] else "-",
+            (r["measured_on"] or "never")[:16].replace("T", " "),
+            ("  (x%d runs)" % r["runs"] if r["runs"] > 1 else "")
+            + ("  FILE CHANGED since" if r["file_changed"] else "")))
+
+
+def cmd_runtimes(args):
+    """Measured run times from HA's tormach cycle sensor, into the job.
+
+    No --date: show what is recorded. With --date: fetch that day's cycle
+    spans (optionally --from/--to, local time), propose which program each
+    span was, and with --write record them in runtimes.json. --write
+    refuses an ambiguous or incomplete proposal; --assign states the
+    mapping outright (it is then recorded as given).
+    """
+    import datetime as dt
+    job = _job(args)
+    if not args.date:
+        if args.write or args.assign:
+            sys.exit("--write/--assign need --date")
+        _print_runtimes(job)
+        runs = runtime.load(job).get("runs", [])
+        if runs:
+            print("recorded runs (%s):" % runtime.STORE)
+            for r in runs:
+                print("  %s  %-8s %-10s %8s  est %8s  ratio %s" % (
+                    r["start"][:10], r["start"][11:19], r["program"],
+                    runtime.fmt_dur(r["measured_s"]),
+                    runtime.fmt_dur(r["estimate_s"]),
+                    "%.2f" % r["ratio"] if r.get("ratio") else "-"))
+        else:
+            print("no measured runs recorded - 'pcbmill runtimes --date "
+                  "YYYY-MM-DD' reads them from Home Assistant")
+        return
+
+    try:
+        day = dt.date.fromisoformat(args.date)
+    except ValueError:
+        sys.exit("--date wants YYYY-MM-DD")
+
+    def at(hhmm, default):
+        if not hhmm:
+            return default
+        h, m = (int(x) for x in hhmm.split(":")[:2])
+        return dt.datetime(day.year, day.month, day.day, h, m).astimezone()
+
+    start = at(args.frm, dt.datetime(day.year, day.month, day.day).astimezone())
+    end = at(args.to, start.replace(hour=0, minute=0) + dt.timedelta(days=1))
+    now = dt.datetime.now().astimezone()
+    end = min(end, now)
+    try:
+        hist = runtime.fetch_history(start, end)
+    except Exception as e:  # noqa: BLE001 - network/auth: say which, stop
+        sys.exit("could not read Home Assistant history: %s" % e)
+    if runtime.ENTITY_CYCLE not in hist:
+        sys.exit("HA returned no history for %s" % runtime.ENTITY_CYCLE)
+    spans, blips = runtime.spans(hist, end, min_seconds=args.min_seconds)
+
+    estimates = {k: runtime.estimate(job, k, p)
+                 for k, p in runtime.job_programs(job)}
+    print("job %s - programs and estimates:" % job.data["name"])
+    for k, e in estimates.items():
+        print("  %-12s %8s  %s%s" % (k, runtime.fmt_dur(e.get("seconds")),
+                                     e["file"],
+                                     "" if e.get("reliable") else "  (UNRELIABLE)"))
+    print()
+    print("cycle spans %s %s-%s (>= %gs):" % (
+        day.isoformat(), start.strftime("%H:%M"), end.strftime("%H:%M"),
+        args.min_seconds))
+    if not spans:
+        print("  none")
+        return
+    rows, problems = runtime.propose(spans, estimates)
+
+    assigned = None
+    if args.assign:
+        try:
+            assigned = runtime.parse_assign(args.assign, len(spans),
+                                            list(estimates))
+        except ValueError as e:
+            sys.exit("--assign: %s" % e)
+
+    print("   #  start     end       measured  spindle  proposed   est      ratio")
+    for r in rows:
+        sp = r["span"]
+        prog = r["program"]
+        if assigned is not None:
+            prog = assigned.get(r["i"])
+        est = estimates[prog]["seconds"] if prog else None
+        print("  %2d  %s  %s  %8s  %7s  %-10s %7s  %s" % (
+            r["i"], runtime.fmt_clock(sp["start"]), runtime.fmt_clock(sp["end"]),
+            runtime.fmt_dur(sp["seconds"]), runtime.fmt_dur(sp["spindle_s"]),
+            prog or "-", runtime.fmt_dur(est),
+            ("%.2f" % (sp["seconds"] / est)) if est else r["why"]))
+    if blips:
+        print("  ignored blips (< %gs, the pre-M0 start before a tool change "
+              "or an aborted start): %s" % (args.min_seconds, ", ".join(
+                  "%s %gs" % (runtime.fmt_clock(b["start"]), b["seconds"])
+                  for b in blips)))
+
+    if assigned is not None:
+        missing = [r["i"] for r in rows if r["i"] not in assigned]
+        if missing:
+            sys.exit("--assign must name every span (use N=- to skip): "
+                     "missing %s" % ", ".join(map(str, missing)))
+        matched = [(assigned[r["i"]], r["span"]) for r in rows
+                   if assigned.get(r["i"])]
+        how = "assign"
+    else:
+        if problems:
+            print()
+            for p in problems:
+                print("  * " + p)
+        matched = [(r["program"], r["span"]) for r in rows if r["program"]]
+        how = "auto"
+
+    if not args.write:
+        print()
+        print("not written (dry run). Record with --write%s." % (
+            "" if assigned is not None or not problems else
+            ", after narrowing --from/--to or stating the mapping with "
+            "--assign '1=probe,2=back,3=-'"))
+        return
+    if how == "auto" and problems:
+        sys.exit("REFUSED: the proposal has problems (above). Narrow the "
+                 "window with --from/--to, or state it with --assign.")
+    if not matched:
+        sys.exit("nothing to record")
+    runtime.record(job, matched, estimates, how)
+    print()
+    print("recorded %d run(s) in %s" % (len(matched), runtime.store_path(job)))
+    _print_runtimes(job)
 
 
 def cmd_drill_info(args):
@@ -203,8 +351,9 @@ def cmd_clear(args):
 
     pm = job.probe_map_path
     map_bounds = probegen.ProbeMap(pm).extents if pm else None
-    t_number = args.tool_number or job.params["tools"]["outline_t_number"]
     try:
+        t_number = auxgen.clear_t_number(args.tool, job.params["tools"], cam,
+                                         args.tool_number)
         code, regions = auxgen.clear_gcode_many(
             polys, args.tool, args.depth, t_number, map_bounds=map_bounds,
             ets_bias=job.params["machine"].get("ets_frame_offset_in", 0.0),
@@ -477,6 +626,20 @@ def main(argv=None):
     s = sub.add_parser("status", help="job + artifact staleness overview")
     s.set_defaults(fn=cmd_status)
 
+    s = sub.add_parser("runtimes", help="measured run time per program, "
+                       "from HA's tormach cycle sensor, vs the estimate")
+    s.add_argument("--date", help="local day to read, YYYY-MM-DD "
+                   "(omit: show what is recorded)")
+    s.add_argument("--from", dest="frm", help="window start HH:MM, local")
+    s.add_argument("--to", help="window end HH:MM, local")
+    s.add_argument("--min-seconds", type=float, default=10.0,
+                   help="drop cycle spans shorter than this (default 10)")
+    s.add_argument("--assign", help="state the mapping: '1=probe,2=back,3=-' "
+                   "(span numbers as listed; - = not this job)")
+    s.add_argument("--write", action="store_true",
+                   help="record the runs in the job's runtimes.json")
+    s.set_defaults(fn=cmd_runtimes)
+
     s = sub.add_parser("drill-info", help="parse + display the drill file (FR2.2)")
     s.set_defaults(fn=cmd_drill_info)
 
@@ -492,7 +655,8 @@ def main(argv=None):
     s.add_argument("--depth", type=float, required=True,
                    help="cut depth, inches (negative)")
     s.add_argument("--tool-number", type=int, default=None,
-                   help="T number (default: tools.outline_t_number)")
+                   help="T number (default: tools.outline_t_number, only when "
+                        "--tool is the outline cutter's diameter)")
     s.add_argument("--electrical", action="store_true",
                    help="cutter is touched off electrically on the copper: "
                         "no G37, no ETS bias")

@@ -116,7 +116,10 @@ DEFAULT_PARAMS = {
         "y_offset": None,
         "outline_enabled": False,
         "zcut_outline": -0.080,
-        "outline_tool_diameter": 0.125,
+        # The shop's profile cutter is T615, the 0.0945 fishtail (issue 006;
+        # default since 2026-12-18 after carrier hit 0.125 again on 12-18).
+        # Existing jobs keep their own stored value.
+        "outline_tool_diameter": 0.0945,
         "outline_feed": 15.0,
         # The profile is ramped, never plunged (outline.py, 2026-12-08).
         # 5 deg is steeper than the ~1 deg of the old fixed 1 in ramps,
@@ -136,7 +139,7 @@ DEFAULT_PARAMS = {
         "isolation_t_number": 600,
         "drill_t_base": 605,       # postdrill.py assigns 605, 606, ...
         "drills_available": [0.032, 0.0465, 0.0625, 0.125],
-        "outline_t_number": 610,
+        "outline_t_number": 615,       # the 0.0945 fishtail (issue 006)
     },
     "probe": {
         "x_start": None, "x_step": None, "x_count": None,

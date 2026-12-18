@@ -54,7 +54,37 @@ pcbmill touchoff               # highest-node touch-off + validation nodes
 pcbmill regen                  # the WHOLE chain, then verify
 pcbmill verify                 # 10-check suite; blocks "job ready" on FAIL
 pcbmill runsheet               # printable operator sheet
+pcbmill runtimes               # estimate vs MEASURED time per program (below)
+pcbmill runtimes --date 2026-12-15 --from 10:30 --to 13:30 [--write]
 ```
+
+## Run times: look here before estimating
+
+**Every job records how long its programs actually took** in
+`job/runtimes.json`, next to the estimate for the same file; `pcbmill status`
+and the run sheet show estimate, measured and the ratio. Look there (and at
+other jobs' `runtimes.json`) before quoting a time. flamebus (2026-12-15) is
+the first record: isolation 21:15 measured vs 20:36 estimated (1.03).
+
+The measured time comes from Home Assistant's
+`binary_sensor.tormach_cycle_running` (to the second) and
+`binary_sensor.tormach_spindle`. After a cut, run `pcbmill runtimes --date
+<day>` in the job: it lists that day's cycle spans and proposes which program
+each was (no spindle = probe; spindle spans in run order isolation, drill,
+clear, outline; each within 0.6–1.7x its estimate). It is a dry run until
+`--write`, and `--write` **refuses** when the proposal is ambiguous (another
+span fits the same program, e.g. another job cut the same day) or a span is
+unmatched: narrow the window with `--from/--to`, or state the mapping with
+`--assign '1=probe,2=back,3=-'`. Spans under 10 s are dropped: each M6 is
+followed by M0, which ends the cycle, so the measured time starts at the
+cycle start after the tool change.
+
+The estimate (`pcbmill/runtime.py`) is path ÷ feed + rapids (300 ipm X/Y,
+230 Z) + G4 dwells + 28 s per G37. The probe program is modelled from its
+grid; its per-point overhead is fitted to flamebus, so its ratio there is
+1.0 by construction. Acceleration is not modelled: the raster clear reads
+~1.2x. HA is reached with `$HA_TOKEN` and the URL in `~/.pcbmill/ha.json`
+(or `$PCBMILL_HA_URL`); neither is in this repo.
 
 ## Job model
 
@@ -138,8 +168,9 @@ block "job ready" until you Regenerate all.
   `cam.outline_ramp_angle` ramp (default 5°, at `outline_ramp_feed` 10 ipm),
   then levels the last ramp at full depth. Climb with M3: outside profile
   CCW, inner cutouts CW. applymap then compensates it like any other program.
-  The profile cutter is the 0.0945″ fishtail, T615: set
-  `cam.outline_tool_diameter 0.0945` and `tools.outline_t_number 615`
+  The profile cutter is the 0.0945″ fishtail, T615: the defaults since
+  2026-12-18 (`cam.outline_tool_diameter` 0.0945, `tools.outline_t_number`
+  615; issue 006). A clear with a different cutter needs `--tool-number`
 - Probe is T99/H99; spindle max 10k RPM; manual-prompt tools ≥ T600
 - The pcb2gcode autoleveller is never emitted (`al-*` produces Mach3 G31)
 - The coordinate frame is always `zero-start=0` with explicit offsets from

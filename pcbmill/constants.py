@@ -51,7 +51,10 @@ MACHINE_DEFAULTS = {
     "sliver_fail_radius_mm": 1.0,        # sliver within this of a drilled pad = FAIL
     "sliver_min_area_mm2": 0.002,        # ignore raster dust below this
 
-    # Run sheet runtime estimate: path length / feed * corner factor
+    # NO LONGER READ (2026-12-18): the run sheet's estimate is runtime.py
+    # (path / feed + rapids + G37; flamebus isolation 1.03x measured), where
+    # x1.4 read ~40 % high. Kept so the machine group, and with it every
+    # job's comp-artifact fingerprint, does not change.
     "runtime_corner_factor": 1.4,
 
     # Design intake lint (FR7.10)

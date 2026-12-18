@@ -27,3 +27,12 @@ X2.29 Y0.57 read 0.0005 high, X3.73 Y0.12 (4.2 in away) read 0.0015 high, node r
 The map runs low toward the far end; cause not established. With zwork -0.002 on 1 oz copper
 (0.0014) that leaves copper, so flamebus was cut at zwork -0.0035 and clear -0.0045. Always touch
 the two validate points before cutting.
+
+## Run-time estimates: x1.4 corner factor was ~40 % high; the probe can't be read line by line (2026-12-18)
+The run sheet's "path / feed x 1.4" read ~29 min for flamebus's isolation; HA's cycle sensor says
+it took 21:15, and path / feed + rapids alone is 20:36 (1.03). A line-by-line estimator read the
+probe program at 12 min against 3:30 measured: its motion is a `while` loop over #-parameters.
+Both replaced by `pcbmill/runtime.py`; measured times are in each job's `runtimes.json`
+(`pcbmill runtimes`). The same day held an unrelated 20:00 spindle cycle (09:25) that fit the
+isolation estimate as well as the real run did: a whole-day match is ambiguous, so the matcher
+refuses it rather than picking the closer ratio.

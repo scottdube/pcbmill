@@ -1,0 +1,127 @@
+"""Run-time estimates and measured-span matching (runtime.py, 2026-12-18).
+
+The matcher's job is to never silently guess: on 2026-12-15 an unrelated
+20:00 spindle cycle at 09:25 fit flamebus's isolation estimate (20:36) as
+well as the real 21:15 run at 12:18 did. The spans below are that day's,
+from SLN HA.
+"""
+
+import datetime as dt
+
+import pytest
+
+from pcbmill import probegen, runtime
+from pcbmill.auxgen import clear_t_number
+
+EST = dt.timezone(dt.timedelta(hours=-5))
+
+
+def t(hms):
+    h, m, s = (int(x) for x in hms.split(":"))
+    return dt.datetime(2026, 12, 15, h, m, s, tzinfo=EST)
+
+
+def span(a, b, spindle):
+    return {"start": t(a), "end": t(b),
+            "seconds": (t(b) - t(a)).total_seconds(),
+            "spindle_s": spindle, "open": False}
+
+
+# flamebus estimates as computed from its files (seconds)
+ESTIMATES = {k: {"seconds": v, "reliable": True} for k, v in
+             {"probe": 210.9, "back": 1235.7, "drill": 33.2,
+              "clear": 154.0, "outline": 108.0}.items()}
+
+FLAMEBUS = [
+    span("10:57:38", "11:01:06", 0),
+    span("11:51:02", "11:54:33", 0),
+    span("12:18:08", "12:39:23", 1274),
+    span("12:40:32", "12:43:43", 189),
+    span("12:44:26", "12:46:29", 91),
+]
+OTHER_JOB = span("09:25:31", "09:45:30", 1199)
+
+
+def test_flamebus_window_matches_cleanly():
+    rows, problems = runtime.propose(FLAMEBUS, ESTIMATES)
+    assert problems == []
+    assert [r["program"] for r in rows] == ["probe", "probe", "back",
+                                            "clear", "outline"]
+    assert rows[2]["ratio"] == pytest.approx(1.032, abs=0.002)
+
+
+def test_whole_day_is_ambiguous_not_guessed():
+    rows, problems = runtime.propose([OTHER_JOB] + FLAMEBUS, ESTIMATES)
+    assert any(p.startswith("AMBIGUOUS") and "back" in p for p in problems)
+
+
+def test_order_settles_two_spans_that_fit_one_program():
+    # outline's 2:03 also fits clear's 2:34 estimate; order rules it out
+    rows, problems = runtime.propose(FLAMEBUS[3:], ESTIMATES)
+    assert [r["program"] for r in rows] == ["clear", "outline"]
+    assert problems == []
+
+
+def test_span_far_off_every_estimate_is_unmatched_and_reported():
+    rows, problems = runtime.propose([span("13:00:00", "14:30:00", 5400)],
+                                     ESTIMATES)
+    assert rows[0]["program"] is None
+    assert any("unmatched" in p for p in problems)
+
+
+def test_spindle_span_never_matches_the_probe():
+    # a 3:30 cut is the probe's length, but the probe never runs the spindle
+    rows, _ = runtime.propose([span("13:00:00", "13:03:30", 200)],
+                              {"probe": ESTIMATES["probe"]})
+    assert rows[0]["program"] is None
+
+
+def test_spans_drop_blips_and_count_spindle():
+    hist = {
+        runtime.ENTITY_CYCLE: [(t("12:18:02"), "on"), (t("12:18:05"), "off"),
+                               (t("12:18:08"), "on"), (t("12:39:23"), "off")],
+        runtime.ENTITY_SPINDLE: [(t("12:18:08"), "on"), (t("12:39:22"), "off")],
+    }
+    kept, blips = runtime.spans(hist, t("13:00:00"))
+    assert len(kept) == 1 and len(blips) == 1
+    assert kept[0]["seconds"] == 1275.0
+    assert kept[0]["spindle_s"] == 1274.0
+
+
+def test_assign_must_name_real_spans_and_programs():
+    assert runtime.parse_assign("1=probe,2=-", 2, ["probe"]) == {1: "probe", 2: None}
+    with pytest.raises(ValueError):
+        runtime.parse_assign("3=probe", 2, ["probe"])
+    with pytest.raises(ValueError):
+        runtime.parse_assign("1=isolation", 2, ["probe", "back"])
+
+
+def test_gcode_estimate_feed_rapid_dwell_g37(tmp_path):
+    p = tmp_path / "x.ngc"
+    p.write_text("G20 G90\nG0 X3 Y0\nG4 P2\nG37 H615\n"
+                 "G1 Z-0.01 F5\nG1 X3 Y1 F10\nG3 X4 Y2 I0 J1\n")
+    e = runtime.estimate_gcode(str(p))["parts"]
+    assert e["rapid_s"] == pytest.approx(0.6)          # 3 in at 300 ipm
+    assert e["dwell_s"] == 2.0 and e["g37"] == 1
+    # 0.01 at 5 + 1 in at 10 + quarter circle r=1 at 10
+    want = (0.01 / 5 + 1 / 10 + (3.14159265 / 2) / 10) * 60
+    assert e["feed_s"] == pytest.approx(want, abs=0.1)
+
+
+def test_probe_estimate_reads_the_program(tmp_path):
+    out = tmp_path / "probe.ngc"
+    probegen.generate_program({"x_start": 0.05, "x_step": 0.16, "x_count": 28,
+                               "y_start": 0.12, "y_step": 0.15, "y_count": 6,
+                               "z_safe": 0.25, "z_limit": -0.05}, str(out))
+    e = runtime.estimate_probe(str(out), copper_z=-0.0084)
+    # flamebus 12-15 measured 208.6 and 210.8 s (the overhead is fitted to it)
+    assert e["reliable"] and e["seconds"] == pytest.approx(209.7, rel=0.03)
+    assert e["parts"]["points"] == 168
+
+
+def test_clear_borrows_outline_t_only_for_the_outline_cutter():
+    tools, cam = {"outline_t_number": 615}, {"outline_tool_diameter": 0.0945}
+    assert clear_t_number(0.0945, tools, cam) == 615
+    assert clear_t_number(0.125, tools, cam, given=610) == 610
+    with pytest.raises(ValueError):
+        clear_t_number(0.125, tools, cam)
