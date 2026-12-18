@@ -22,7 +22,7 @@ DEFAULT_TOOLS = [
         "chipload": 0.000455,     # in/tooth -> 9 IPM at 10k RPM x 2 flutes
         "touch_off": "electrical",
     },
-    {"id": "drill-032", "kind": "drill", "label": '#66 drill 0.032"',
+    {"id": "drill-032", "kind": "drill", "label": '#67 drill 0.032"',
      "diameter": 0.032, "flutes": 2, "t_number": 605, "touch_off": "ets"},
     {"id": "drill-0465", "kind": "drill", "label": '#56 drill 0.0465"',
      "diameter": 0.0465, "flutes": 2, "t_number": 606, "touch_off": "ets"},
