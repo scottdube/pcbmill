@@ -137,7 +137,10 @@ DEFAULT_PARAMS = {
         # ids reference the tool library (toollib.py)
         "isolation_tool": "vbit-60-005",
         "isolation_t_number": 600,
-        "drill_t_base": 605,       # postdrill.py assigns 605, 606, ...
+        # NOT READ since 2026-12-18 (issue 010): each drill's T number is
+        # the tool library's T for its size. Kept so fingerprints of
+        # existing jobs do not change.
+        "drill_t_base": 605,
         "drills_available": [0.032, 0.0465, 0.0625, 0.125],
         "outline_t_number": 615,       # the 0.0945 fishtail (issue 006)
     },

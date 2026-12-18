@@ -61,3 +61,9 @@ map's probing feed is a candidate, untested. Consequence: the V-bit is unaffecte
 electrically at a node and given that node's map value), but the G37-measured tools (outline,
 drills) reference G54 Z0, so the offset rides into their compensated depth: about 0.003 deeper
 than commanded, if the map is the one that is off.
+
+## Drill T numbers were positional, not the library's (2026-12-18, carrier, issue 010)
+postdrill.py numbers drills 605, 606, 607... by the order sizes are used, so carrier's 1/8 drill came out
+**T607**, which the library and PathPilot's tool table call the 1/16. The MSG named the right bit and G37
+measured what was loaded, so the cut was right; the T number was not. Fixed: drill T numbers now come
+from the tool library by size, and verify check 13 fails a mismatch. `tools.drill_t_base` is not read.

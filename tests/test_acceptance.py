@@ -18,7 +18,8 @@ import pytest
 from pcbmill import deploy, gcodeio, pipeline, probegen, runsheet, verify
 from pcbmill.excellon import DrillFile
 from pcbmill.manifest import Job
-from pcbmill.toollib import (annulus_check, check_feed, consolidate_drills,
+from pcbmill.toollib import (DEFAULT_TOOLS, ToolLibrary, annulus_check,
+                            check_feed, consolidate_drills, drill_sizes_by_t,
                             vbit_kerf)
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -71,7 +72,7 @@ def motion_lines(path):
 WORD_RE = re.compile(r"([A-Za-z])\s*(-?\d+\.?\d*)")
 
 
-def assert_equivalent(got_path, want_path, tol=2e-4):
+def assert_equivalent(got_path, want_path, tol=2e-4, renumber=None):
     """Same program, coordinate-for-coordinate, within one output quantum.
 
     The proven board-1 files were generated under the old zero-start frame;
@@ -80,6 +81,13 @@ def assert_equivalent(got_path, want_path, tol=2e-4):
     letters, every numeric value within tol."""
     got = motion_lines(got_path)
     want = motion_lines(want_path)
+    if renumber:
+        # the proven file's T/H words under the numbering it was cut with
+        want = [re.sub(r"\b([TH])(\d+)",
+                       lambda m: "%s%d" % (m.group(1),
+                                           renumber.get(int(m.group(2)),
+                                                        int(m.group(2)))), w)
+                for w in want]
     assert len(got) == len(want), "line count %d != %d" % (len(got), len(want))
     for lineno, (a, b) in enumerate(zip(got, want), 1):
         ca = a.split("(")[0]
@@ -102,9 +110,16 @@ def test_board1_back_matches_proven(board1):
                       os.path.join(FIX, "proven_out", "geoaux_back.ngc"))
 
 
+# Board 1 was cut with postdrill's positional numbering: its 1/8 drill was
+# T607, which the tool library calls the 1/16 (issue 010). Same program,
+# library numbers.
+PROVEN_DRILL_T = {607: 608}
+
+
 def test_board1_drill_matches_proven(board1):
     assert_equivalent(board1.artifact_path("drillfile"),
-                      os.path.join(FIX, "proven_out", "geoaux_drill.ngc"))
+                      os.path.join(FIX, "proven_out", "geoaux_drill.ngc"),
+                      renumber=PROVEN_DRILL_T)
 
 
 def test_board1_back_comp_matches_proven(board1):
@@ -114,7 +129,8 @@ def test_board1_back_comp_matches_proven(board1):
 
 def test_board1_drill_comp_matches_proven(board1):
     assert_equivalent(board1.artifact_path("drill_comp"),
-                      os.path.join(FIX, "proven_out", "geoaux_drill_comp.ngc"))
+                      os.path.join(FIX, "proven_out", "geoaux_drill_comp.ngc"),
+                      renumber=PROVEN_DRILL_T)
 
 
 # ------------------------------------------------------------ acceptance 2
@@ -243,6 +259,86 @@ def test_bug_atc_hazard_tool_number(board1):
         assert any("ATC" in d for d in check(rep, 4)["details"])
     finally:
         pipeline.regenerate(board1, log=lambda *a: None)
+
+
+def test_drill_t_numbers_come_from_library(board1):
+    """Issue 010: the 1/8 drill is the library's T608, not postdrill's
+    positional T607 (the library's 1/16)."""
+    sizes = drill_sizes_by_t(open(board1.artifact_path("drill_comp")).read())
+    assert sizes == {605: 0.032, 606: 0.0465, 608: 0.125}
+    rep = verify.run(board1, deep=False)
+    assert check(rep, 13)["status"] == "PASS"
+    drl = next(o for o in runsheet.build(board1)["ops"] if o["op"] == "Drilling")
+    assert "T608 = 0.125 in" in drl["tool"]
+
+
+def test_bug_drill_t_by_position(board1):
+    """Carrier 12-18: 'T607' with 'change to 0.125' must fail check 13."""
+    for name in ("drillfile", "drill_comp"):
+        pipeline._renumber(board1.artifact_path(name), {608: 607})
+    try:
+        rep = verify.run(board1, deep=False)
+        c = check(rep, 13)
+        assert c["status"] == "FAIL"
+        assert any("T607 says load 0.125" in d and "is T608" in d
+                   for d in c["details"])
+        assert not rep["ready"]
+    finally:
+        pipeline.regenerate(board1, log=lambda *a: None)
+
+
+CARRIER_DRILL = """G90
+T605
+M5
+(MSG, Change tool bit to drill size 0.032inch)
+M6
+T606
+(MSG, Change tool bit to drill size 0.0465inch)
+M6
+T607
+(MSG, Change tool bit to drill size 0.125inch)
+M6
+"""
+
+
+def _lib(tmp_path, tools=None):
+    import json
+    path = tmp_path / "tools.json"
+    path.write_text(json.dumps(tools if tools is not None else DEFAULT_TOOLS))
+    return ToolLibrary(str(path))
+
+
+def test_drill_t_map_carrier(tmp_path):
+    f = tmp_path / "d.ngc"
+    f.write_text(CARRIER_DRILL)
+    assert pipeline.drill_t_map(str(f), _lib(tmp_path)) == \
+        {605: 605, 606: 606, 607: 608}
+    pipeline._renumber(str(f), pipeline.drill_t_map(str(f), _lib(tmp_path)))
+    assert drill_sizes_by_t(f.read_text()) == {605: 0.032, 606: 0.0465,
+                                               608: 0.125}
+
+
+def test_drill_t_map_refuses_size_without_library_tool(tmp_path):
+    f = tmp_path / "d.ngc"
+    f.write_text(CARRIER_DRILL)
+    lib = _lib(tmp_path, [t for t in DEFAULT_TOOLS if t["id"] != "drill-125"])
+    with pytest.raises(pipeline.PipelineError, match="no drill of 0.125"):
+        pipeline.drill_t_map(str(f), lib)
+
+
+def test_drill_t_map_refuses_duplicate_library_size(tmp_path):
+    f = tmp_path / "d.ngc"
+    f.write_text(CARRIER_DRILL)
+    dup = dict(next(t for t in DEFAULT_TOOLS if t["id"] == "drill-125"),
+               id="drill-125-b", t_number=609)
+    with pytest.raises(pipeline.PipelineError, match="2 library drills"):
+        pipeline.drill_t_map(str(f), _lib(tmp_path, DEFAULT_TOOLS + [dup]))
+
+
+def test_drill_sizes_mm_and_missing_msg():
+    text = "T605\n(MSG, Change tool bit to drill size 0.8mm)\nM6\nT606\nM6\n"
+    sizes = drill_sizes_by_t(text)
+    assert abs(sizes[605] - 0.8 / 25.4) < 1e-9 and sizes[606] is None
 
 
 def test_bug_single_pass_slivers(tmp_path):

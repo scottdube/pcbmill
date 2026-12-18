@@ -13,7 +13,7 @@
     </select>
   </label>
   <label>Isolation T-number<input type="text" name="isolation_t_number" value="{{ params.tools.isolation_t_number }}"></label>
-  <label>Drill T-base (605 → 605,606,…)<input type="text" name="drill_t_base" value="{{ params.tools.drill_t_base }}"></label>
+  <label>Drill T-numbers<input type="text" value="from the tool library, by size" disabled title="each drill takes the T number of the library drill of its size (issue 010)"></label>
   <label>Outline T-number<input type="text" name="outline_t_number" value="{{ params.tools.outline_t_number }}"></label>
   <label>drills-available (in, comma-sep)
     <input type="text" name="_drills" value="{{ params.tools.drills_available | join(',') }}" disabled title="edit via tool library below">

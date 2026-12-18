@@ -5,6 +5,7 @@ import time
 
 from . import runtime
 from .gcodeio import GCodeAnalysis
+from .toollib import drill_sizes_by_t
 from .probegen import ProbeMap
 
 
@@ -72,8 +73,15 @@ def build(job):
                  "(ETS reads +%.1f thou high vs work frame)"
                  % (m["ets_frame_offset_in"] * 1000),
                  "back")
+    # T per size as written (the library's numbers, issue 010)
+    drill_path = job.artifact_path("drill_comp")
+    drill_ts = (drill_sizes_by_t(open(drill_path).read())
+                if os.path.exists(drill_path) else {})
     add_gcode_op("drill_comp", "Drilling",
-                 "drills T%d+" % tools["drill_t_base"], tools["drill_t_base"],
+                 "drills " + (", ".join("T%d = %g in" % (t, d)
+                                        for t, d in sorted(drill_ts.items())
+                                        if d is not None) or "-"),
+                 "/".join(str(t) for t in sorted(drill_ts)) or "-",
                  "G37/ETS in-program (acceptable for drills)",
                  "drill")
     clear = job.path("out/%s_clear_comp.ngc" % job.basename)

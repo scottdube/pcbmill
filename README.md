@@ -157,6 +157,10 @@ block "job ready" until you Regenerate all.
     silently shifts every output when isolation-width changes); explicit
     offsets required; full verify regenerates at a second isolation-width
     and proves the drill G-code is byte-identical
+13. Drill T numbers — each drill's T is the tool library's T for the size
+    its tool-change message names (postdrill numbers by position; the
+    pipeline renumbers from the library and refuses a size it lacks;
+    issue 010)
 
 ## Machine conventions baked in (configurable per job)
 

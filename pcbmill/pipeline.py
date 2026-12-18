@@ -5,8 +5,9 @@
 
 One action, always the full chain, always in order. The vendored scripts
 are run exactly as proven; the only post-step the app adds is tool
-RENUMBERING when the job's T-numbers differ from the scripts' defaults
-(post.py writes T600, postdrill.py writes T605+).
+RENUMBERING: post.py writes T600 (-> the job's isolation/outline T);
+postdrill.py writes T605+ by position, renumbered to the tool library's
+T for each drill size (issue 010).
 """
 
 import os
@@ -17,6 +18,7 @@ import time
 
 from . import camconfig, outline as outline_mod
 from .manifest import ARTIFACTS
+from .toollib import ToolLibrary, drill_sizes_by_t
 
 VENDOR = os.path.join(os.path.dirname(__file__), "vendor")
 PY = sys.executable
@@ -57,7 +59,36 @@ def _renumber(path, mapping):
         fh.write(text)
 
 
-def regenerate(job, log=print):
+def drill_t_map(drill_path, tool_library=None):
+    """{T as postdrill wrote it: T of the library drill of that size}.
+
+    postdrill.py numbers drills 605, 606, ... per size USED, so a job
+    without the #56 drill got T606 for its 1/16 and every job got T607 for
+    its 1/8 - which the library and PathPilot's tool table call T608
+    (issue 010). The size comes from pcb2gcode's tool-change MSG; a size
+    with no library drill is refused, never numbered by position."""
+    lib = tool_library or ToolLibrary()
+    sizes = drill_sizes_by_t(open(drill_path).read())
+    mapping, used = {}, {}
+    for t, d in sorted(sizes.items()):
+        if d is None:
+            raise PipelineError("drill program T%d has no 'Change tool bit "
+                                "to drill size' message - cannot tell its "
+                                "size" % t)
+        try:
+            tool = lib.drill_for(d)
+        except LookupError as e:
+            raise PipelineError("drill T%d (%g in): %s" % (t, d, e))
+        new = int(tool["t_number"])
+        if new in used:
+            raise PipelineError("drills %g and %g in both map to library "
+                                "T%d" % (used[new], d, new))
+        used[new] = d
+        mapping[t] = new
+    return mapping
+
+
+def regenerate(job, log=print, tool_library=None):
     """Run the full chain. Requires inputs; the applymap stages also
     require an imported probe map (skipped with a loud note otherwise)."""
     lines = []
@@ -95,12 +126,7 @@ def regenerate(job, log=print):
     # renumber if the job wants different T-numbers than the scripts emit
     iso_t = job.params["tools"]["isolation_t_number"]
     _renumber(back, {600: iso_t})
-    base = job.params["tools"]["drill_t_base"]
-    if base != 605:
-        drill_tools = sorted(set(
-            int(m) for m in re.findall(r"^T(6\d\d)\s*$",
-                                       open(drill).read(), re.M)))
-        _renumber(drill, {t: base + (t - 605) for t in drill_tools})
+    _renumber(drill, drill_t_map(drill, tool_library))
 
     outline = None
     if job.params["cam"].get("outline_enabled"):

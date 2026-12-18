@@ -17,11 +17,18 @@ from .excellon import DrillFile
 from .gcodeio import GCodeAnalysis, lint_comments
 from .kicadpcb import Board
 from .probegen import ProbeMap
+from .toollib import ToolLibrary, drill_sizes_by_t
 
 MM_PER_IN = 25.4
 
 # checks that only report and never block readiness
 NON_BLOCKING = {10}
+
+
+def _library():
+    """The tool library verify judges against. A function so tests can
+    point it at their own library."""
+    return ToolLibrary()
 
 
 def _check(cid, name, status, details):
@@ -69,6 +76,7 @@ def run(job, deep=True, log=lambda *a: None):
                              "skipped (quick verify) - run full verify"))
     checks.append(_intake_lint(job))
     checks.append(_frame_check(job, deep, log))
+    checks.append(_drill_t_check(analyses))
 
     ready = all(c["status"] in ("PASS", "WARN") or c["id"] in NON_BLOCKING
                 for c in checks)
@@ -241,8 +249,10 @@ def _tool_audit(job, analyses):
     tools = job.params["tools"]
     manual_min = job.params["machine"]["manual_tool_min"]
     iso_t = tools["isolation_t_number"]
-    base = tools["drill_t_base"]
-    assigned = {iso_t, tools.get("outline_t_number")} | set(range(base, base + 8))
+    # drill T numbers are the library's (issue 010); check 13 proves each
+    # one names the right size
+    assigned = ({iso_t, tools.get("outline_t_number")} |
+                {int(t["t_number"]) for t in _library().drills()})
     details, status = [], "PASS"
     if not analyses:
         return _check(4, "Tool block audit", "SKIP", "no generated files yet")
@@ -576,3 +586,52 @@ def _intake_lint(job):
                       "no design-side flags")
     return _check(10, "Design intake lint (KiCad-side, report-only)", "WARN",
                   [w["msg"] for w in warnings])
+
+
+# ------------------------------------------------------------------ 13
+
+def _drill_t_check(analyses, lib=None):
+    """Each drill T number is the library's T for the size the program's
+    MSG tells the operator to load (issue 010). postdrill.py numbered by
+    position, so carrier (12-18) emitted T607 with "change to 0.125" while
+    the library and PathPilot's tool table have T607 = 1/16, T608 = 1/8.
+    G37 measures whatever is loaded, so the cut was right; the T the
+    operator reads was not."""
+    files = [(n, analyses[n].path) for n in ("drillfile", "drill_comp")
+             if n in analyses]
+    if not files:
+        return _check(13, "Drill T numbers (tool library)", "SKIP",
+                      "no drill G-code yet")
+    lib = lib or _library()
+    details, status = [], "PASS"
+    for name, path in files:
+        probs, ok = [], []
+        for t, d in sorted(drill_sizes_by_t(open(path).read()).items()):
+            if d is None:
+                probs.append("T%d has no drill-size message" % t)
+                continue
+            try:
+                tool = lib.drill_for(d)
+            except LookupError as e:
+                probs.append("T%d (%g in): %s" % (t, d, e))
+                continue
+            want = int(tool["t_number"])
+            if want != t:
+                probs.append("T%d says load %g in, but the library's %g in "
+                             "drill is T%d (T%d there is %s)"
+                             % (t, d, d, want, t, _t_label(lib, t)))
+            else:
+                ok.append("T%d %g" % (t, d))
+        if probs:
+            status = "FAIL"
+            details.append("%s: %s" % (name, "; ".join(probs)))
+        else:
+            details.append("%s: %s match the library" % (name, ", ".join(ok)))
+    return _check(13, "Drill T numbers (tool library)", status, details)
+
+
+def _t_label(lib, t):
+    for tool in lib.tools:
+        if int(tool.get("t_number", -1)) == t:
+            return tool.get("label", tool["id"])
+    return "no tool"

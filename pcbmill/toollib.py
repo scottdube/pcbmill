@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 
 MM_PER_IN = 25.4
 
@@ -32,6 +33,37 @@ DEFAULT_TOOLS = [
     {"id": "endmill-125", "kind": "endmill", "label": '1/8" flat end mill',
      "diameter": 0.125, "flutes": 2, "t_number": 610, "touch_off": "electrical"},
 ]
+
+
+# Two drills closer than this are the same size. The owned set differs by
+# 14 thou at least; pcb2gcode prints the size it snapped to in full.
+DRILL_MATCH_TOL = 0.0005
+
+_T_LINE = re.compile(r"^T(\d+)\s*$")
+_DRILL_MSG = re.compile(
+    r"^\(MSG,\s*Change tool bit to drill size\s*([\d.]+)\s*(inch|mm)\s*\)",
+    re.I)
+
+
+def drill_sizes_by_t(text):
+    """{T number: diameter in inches} from a pcb2gcode drill program: the
+    size is the "(MSG, Change tool bit to drill size ...)" line that
+    follows each T line. A T with no MSG maps to None."""
+    out, cur = {}, None
+    for line in text.splitlines():
+        m = _T_LINE.match(line.strip())
+        if m:
+            cur = int(m.group(1))
+            out.setdefault(cur, None)
+            continue
+        m = _DRILL_MSG.match(line.strip())
+        if m and cur is not None:
+            d = float(m.group(1))
+            if m.group(2).lower() == "mm":
+                d /= MM_PER_IN
+            out[cur] = d
+            cur = None
+    return out
 
 
 class ToolLibrary:
@@ -73,6 +105,23 @@ class ToolLibrary:
 
     def drills(self):
         return [t for t in self.tools if t["kind"] == "drill"]
+
+    def drill_for(self, diameter, tol=DRILL_MATCH_TOL):
+        """The ONE library drill of this diameter (inches). Raises
+        LookupError when there is none or more than one: a drill's T number
+        must come from the library, never be invented (issue 010)."""
+        hits = [t for t in self.drills()
+                if abs(t["diameter"] - diameter) <= tol]
+        if not hits:
+            raise LookupError(
+                "no drill of %g in in the tool library %s - add one (with "
+                "the T number PathPilot's tool table uses) or take %g out of "
+                "drills_available" % (diameter, self.path, diameter))
+        if len(hits) > 1:
+            raise LookupError(
+                "%d library drills match %g in (%s) - keep one"
+                % (len(hits), diameter, ", ".join(t["id"] for t in hits)))
+        return hits[0]
 
     def atc_hazards(self, manual_min=600):
         """Tools whose T-number would fire the ATC instead of prompting."""
