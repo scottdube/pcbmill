@@ -52,3 +52,12 @@ than the measured span on programs with a tool change: it counts from the first 
 the M6/M0 stop (flamebus isolation 1281 = 12:18:02-12:39:23; measured 1275 from 12:18:08). History
 of the tormach sensors starts 2026-12-05 evening (when the plugin went in): nothing to backfill before.
 
+
+## PathPilot's Z-probe zero vs the G38.2 map: ~0.003 apart at the same spot (2026-12-18, carrier)
+Measured: Scott set G54 Z0 with PathPilot's Probe-tab Z probe at roughly the map's high node
+(about X1.35-1.67, Y1.24-1.53; not a precise position), then ran the map at F10. That node
+(X1.673 Y1.530) logged **-0.0029**, not 0. Cause not established; trigger overtravel at the
+map's probing feed is a candidate, untested. Consequence: the V-bit is unaffected (touched off
+electrically at a node and given that node's map value), but the G37-measured tools (outline,
+drills) reference G54 Z0, so the offset rides into their compensated depth: about 0.003 deeper
+than commanded, if the map is the one that is off.
