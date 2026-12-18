@@ -69,6 +69,9 @@ ENTITY_SPINDLE = "binary_sensor.tormach_spindle"
 # changes and G37; only paths under a gcode/ folder are user programs.
 ENTITY_PROGRAM = "sensor.tormach_program"
 ENTITY_RPM = "sensor.tormach_spindle_rpm"
+# The plugin's events, payload as attributes; cycle_complete carries
+# program + elapsed_s (its own whole-second count), kept as a cross-check.
+ENTITY_EVENT = "sensor.tormach_last_event"
 
 # PathPilot's warm-up (Examples/spindle_warmup.ngc): 1100MX 5 x 4 min
 # stepping to 10k RPM, 20:00 (12-15: 19:59.5, 2200/4150/6100/8050/10000).
@@ -380,13 +383,41 @@ def fetch_history(start, end):
             out[series[0]["entity_id"]] = [(parse_ts(x["last_changed"]), x["state"])
                                            for x in series]
     data = _ha_get(_period(start - dt.timedelta(hours=12)), {
-        "filter_entity_id": ENTITY_PROGRAM, "end_time": end_utc})
+        "filter_entity_id": ",".join((ENTITY_PROGRAM, ENTITY_EVENT)),
+        "end_time": end_utc})
     for series in data:
-        if series:
-            out[ENTITY_PROGRAM] = [(parse_ts(x["last_changed"]), x["state"],
-                                    (x.get("attributes") or {}).get("path") or "")
-                                   for x in series]
+        if not series:
+            continue
+        eid = series[0]["entity_id"]
+        if eid == ENTITY_PROGRAM:
+            out[eid] = [(parse_ts(x["last_changed"]), x["state"],
+                         (x.get("attributes") or {}).get("path") or "")
+                        for x in series]
+        else:
+            out[eid] = [(parse_ts(x["last_changed"]), x["state"],
+                         x.get("attributes") or {}) for x in series]
     return out
+
+
+def plugin_elapsed(events, end):
+    """elapsed_s of the plugin's cycle_complete at this span's end, if any."""
+    for t, state, attrs in events or []:
+        if state == "cycle_complete" and abs((t - end).total_seconds()) <= 3:
+            v = attrs.get("elapsed_s")
+            return float(v) if isinstance(v, (int, float)) else None
+    return None
+
+
+def max_rpm(rpm_series, a, b):
+    best = None
+    for t, st in rpm_series or []:
+        if a - dt.timedelta(seconds=1) <= t <= b:
+            try:
+                v = float(st)
+            except ValueError:
+                continue
+            best = v if best is None else max(best, v)
+    return best
 
 
 def program_at(series, when):
@@ -421,8 +452,39 @@ def parse_ts(s):
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def _on_intervals(series, end):
-    """[(start, end)] where state == 'on'."""
+# HA marks the sensors unavailable/unknown when the MQTT link or HA blips;
+# the machine keeps running. A blip this short with the same state on both
+# sides is bridged (12-18 08:51:22: under 1 s, mid warm-up, spindle kept
+# stepping). Longer gaps end the span: the state is not known.
+BRIDGE_GAP_S = 120.0
+
+
+def _clean(series):
+    """Drop unavailable/unknown stretches <= BRIDGE_GAP_S; return
+    (series, {time_of_gap: seconds}) with the gaps that were bridged."""
+    out, gaps = [], {}
+    i = 0
+    while i < len(series):
+        t, st = series[i][0], series[i][1]
+        if st in ("unavailable", "unknown"):
+            j = i
+            while j < len(series) and series[j][1] in ("unavailable", "unknown"):
+                j += 1
+            if j < len(series) and out and \
+                    (series[j][0] - t).total_seconds() <= BRIDGE_GAP_S:
+                gaps[t] = (series[j][0] - t).total_seconds()
+                i = j
+                continue
+        out.append(series[i])
+        i += 1
+    return out, gaps
+
+
+def _on_intervals(series, end, gaps_out=None):
+    """[(start, end)] where state == 'on' (short sensor gaps bridged)."""
+    series, gaps = _clean(list(series))
+    if gaps_out is not None:
+        gaps_out.update(gaps)
     out = []
     on_at = None
     for t, st in series:
@@ -438,7 +500,8 @@ def _on_intervals(series, end):
 
 def spans(history, end, min_seconds=10.0):
     """Cycle-on spans with spindle-on seconds; (kept, blips)."""
-    cyc = _on_intervals(history.get(ENTITY_CYCLE, []), end)
+    gaps = {}
+    cyc = _on_intervals(history.get(ENTITY_CYCLE, []), end, gaps)
     spin = _on_intervals(history.get(ENTITY_SPINDLE, []), end)
     kept, blips = [], []
     for a, b in cyc:
@@ -449,7 +512,11 @@ def spans(history, end, min_seconds=10.0):
         rec = {"start": a, "end": b, "seconds": round(sec, 1),
                "spindle_s": round(sp, 1), "open": b == end, "file": fname,
                "warmup": (fname == WARMUP_FILE if fname else
-                          warmup_staircase(history.get(ENTITY_RPM), a, b))}
+                          warmup_staircase(history.get(ENTITY_RPM), a, b)),
+               "max_rpm": max_rpm(history.get(ENTITY_RPM), a, b),
+               "sensor_gap_s": round(sum(v for k, v in gaps.items()
+                                         if a <= k <= b), 1),
+               "plugin_elapsed_s": plugin_elapsed(history.get(ENTITY_EVENT), b)}
         (kept if sec >= min_seconds else blips).append(rec)
     return kept, blips
 
@@ -672,6 +739,7 @@ def record(job, matched, estimates, how):
             "file": e.get("file"),
             "file_sha256": e.get("sha256"),
             "ran_file": sp.get("file"),
+            "plugin_elapsed_s": sp.get("plugin_elapsed_s"),
             "matched_by": by,
             "recorded": now,
         }
@@ -718,6 +786,94 @@ def summary(job):
                         "measured_on": last["start"], "ratio": last.get("ratio"),
                         "file_changed": False, "runs": len(runs)})
     return out
+
+
+# ----------------------------------------------------------- warm-up log
+
+# The warm-up belongs to the machine, not a job (Scott, 2026-12-18: "should
+# be trackable"), so it is logged outside every job, next to tools.json.
+WARMUP_LOG = os.path.expanduser("~/.pcbmill/warmups.json")
+WARMUP_FULL_S = 1200.0          # 5 x 4 min
+WARMUP_FULL_TOL_S = 15.0        # 12-15 read 1199.5 s
+
+
+def warmup_entry(sp):
+    full = sp["seconds"] >= WARMUP_FULL_S - WARMUP_FULL_TOL_S
+    return {
+        "date": sp["start"].astimezone().date().isoformat(),
+        "start": sp["start"].astimezone().isoformat(timespec="seconds"),
+        "end": sp["end"].astimezone().isoformat(timespec="seconds"),
+        "seconds": sp["seconds"],
+        "full": full,
+        "max_rpm": sp.get("max_rpm"),
+        "plugin_elapsed_s": sp.get("plugin_elapsed_s"),
+        "file": sp.get("file"),
+        "identified_by": "file" if sp.get("file") else "rpm staircase",
+        "sensor_gap_s": sp.get("sensor_gap_s") or 0.0,
+    }
+
+
+def load_warmups(path=None):
+    path = path or WARMUP_LOG
+    if not os.path.exists(path):
+        return {"warmups": []}
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def log_warmups(span_list, path=None):
+    """Add finished warm-up spans to the machine log (idempotent on start).
+    Returns the number new."""
+    path = path or WARMUP_LOG
+    data = load_warmups(path)
+    data.setdefault("about", (
+        "Spindle warm-ups on the 1100MX (PathPilot spindle_warmup.ngc, "
+        "5 x 4 min to 10k RPM = 20:00), from Home Assistant's tormach "
+        "sensors via pcbmill. full = ran >= 19:45. Machine-level: not "
+        "part of any job."))
+    have = {w["start"] for w in data.setdefault("warmups", [])}
+    new = 0
+    for sp in span_list:
+        if not sp.get("warmup") or sp.get("open"):
+            continue
+        e = warmup_entry(sp)
+        if e["start"] in have:
+            continue
+        data["warmups"].append(e)
+        have.add(e["start"])
+        new += 1
+    data["warmups"].sort(key=lambda w: w["start"])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+    return new
+
+
+def warmup_before(when, path=None):
+    """The last logged warm-up that ended before `when` on the same local
+    day, or None. `when`: aware datetime or ISO string."""
+    if isinstance(when, str):
+        when = dt.datetime.fromisoformat(when)
+    day = when.astimezone().date().isoformat()
+    hits = [w for w in load_warmups(path).get("warmups", [])
+            if w["date"] == day and dt.datetime.fromisoformat(w["end"]) <= when]
+    full = [w for w in hits if w["full"]]     # an aborted try then a full run
+    return (full or hits)[-1] if hits else None
+
+
+def last_warmup(path=None):
+    ws = load_warmups(path).get("warmups", [])
+    return ws[-1] if ws else None
+
+
+def warmup_text(w):
+    return "%s %s-%s  %s%s%s" % (
+        w["date"], w["start"][11:16], w["end"][11:16], fmt_dur(w["seconds"]),
+        "  full" if w["full"] else "  CUT SHORT (under 19:45)",
+        "  max %d RPM" % w["max_rpm"] if w.get("max_rpm") else "")
 
 
 # ------------------------------------------------------------------ display

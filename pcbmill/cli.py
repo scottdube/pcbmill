@@ -79,6 +79,26 @@ def cmd_status(args):
     else:
         print("verification: never run")
     _print_runtimes(job)
+    _print_warmup(job)
+
+
+def _print_warmup(job=None):
+    """Machine's last warm-up; and whether this job's cut days had one."""
+    last = runtime.last_warmup()
+    print("spindle warm-up: last %s" % (runtime.warmup_text(last) if last else
+          "NONE LOGGED ('pcbmill warmups --since YYYY-MM-DD' reads HA)"))
+    if job is None:
+        return
+    runs = runtime.load(job).get("runs", [])
+    firsts = {}
+    for r in runs:
+        firsts.setdefault(r["start"][:10], r)
+    for day, r in sorted(firsts.items()):
+        w = runtime.warmup_before(r["start"])
+        print("  %s first run %s %s: %s" % (
+            day, r["start"][11:16], r["program"],
+            ("warmed up " + runtime.warmup_text(w)[11:]) if w
+            else "NO warm-up logged before it"))
 
 
 def _print_runtimes(job):
@@ -228,9 +248,68 @@ def cmd_runtimes(args):
     if not matched:
         sys.exit("nothing to record")
     runtime.record(job, matched, estimates, how)
+    n = runtime.log_warmups(spans)
     print()
     print("recorded %d run(s) in %s" % (len(matched), runtime.store_path(job)))
+    if n:
+        print("logged %d new warm-up(s) in %s" % (n, runtime.WARMUP_LOG))
     _print_runtimes(job)
+
+
+def cmd_warmups(args):
+    """The machine's spindle warm-up log (~/.pcbmill/warmups.json).
+
+    No --since: show it. --since: read HA from that day to --until (default
+    now), one week per request, and log every finished warm-up found
+    (idempotent; --dry-run only lists them).
+    """
+    import datetime as dt
+    if args.since:
+        try:
+            a = dt.datetime.combine(dt.date.fromisoformat(args.since),
+                                    dt.time()).astimezone()
+            b = (dt.datetime.combine(dt.date.fromisoformat(args.until),
+                                     dt.time()).astimezone() + dt.timedelta(days=1)
+                 if args.until else dt.datetime.now().astimezone())
+        except ValueError:
+            sys.exit("--since/--until want YYYY-MM-DD")
+        b = min(b, dt.datetime.now().astimezone())
+        found = []
+        t = a
+        while t < b:
+            u = min(t + dt.timedelta(days=7), b)
+            try:
+                hist = runtime.fetch_history(t, u)
+            except Exception as e:  # noqa: BLE001
+                sys.exit("could not read Home Assistant history: %s" % e)
+            kept, _ = runtime.spans(hist, u)
+            found += [sp for sp in kept if sp["warmup"]]
+            t = u
+        # a span cut by a chunk boundary shows as open; skip, say so
+        for sp in found:
+            e = runtime.warmup_entry(sp)
+            if sp["open"]:
+                print("  %s %s-  %s so far  RUNNING NOW (or split by the "
+                      "window) - not logged" % (e["date"], e["start"][11:16],
+                                                runtime.fmt_dur(e["seconds"])))
+                continue
+            print("  %s  (by %s%s)" % (
+                runtime.warmup_text(e), e["identified_by"],
+                ", HA sensor gap %gs bridged" % e["sensor_gap_s"]
+                if e["sensor_gap_s"] else ""))
+        if not found:
+            print("no warm-ups in HA history %s..%s" % (a.date(), b.date()))
+        if not args.dry_run:
+            n = runtime.log_warmups(found)
+            print("logged %d new warm-up(s) in %s" % (n, runtime.WARMUP_LOG))
+        print()
+    ws = runtime.load_warmups().get("warmups", [])
+    print("warm-up log (%s): %d entries" % (runtime.WARMUP_LOG, len(ws)))
+    for w in ws[-args.last:]:
+        print("  " + runtime.warmup_text(w))
+    today = dt.date.today().isoformat()
+    print("today (%s): %s" % (today, "warmed up" if any(
+        w["date"] == today for w in ws) else "NO warm-up logged"))
 
 
 def cmd_drill_info(args):
@@ -645,6 +724,14 @@ def main(argv=None):
     s.add_argument("--write", action="store_true",
                    help="record the runs in the job's runtimes.json")
     s.set_defaults(fn=cmd_runtimes)
+
+    s = sub.add_parser("warmups", help="spindle warm-up log (machine-level, "
+                       "from HA); --since D reads and logs HA history")
+    s.add_argument("--since", help="read HA from this day, YYYY-MM-DD")
+    s.add_argument("--until", help="to this day inclusive (default: now)")
+    s.add_argument("--dry-run", action="store_true", help="list, do not log")
+    s.add_argument("--last", type=int, default=10, help="entries to show")
+    s.set_defaults(fn=cmd_warmups)
 
     s = sub.add_parser("drill-info", help="parse + display the drill file (FR2.2)")
     s.set_defaults(fn=cmd_drill_info)

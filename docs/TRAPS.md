@@ -40,3 +40,15 @@ That 09:25 cycle was `spindle_warmup.ngc` (Scott: the first-thing warm-up; RPM 2
 4-min steps, 19:59.5). HA's `sensor.tormach_program` names the file of every run, so matching is
 by name now and the estimate fit is only the fallback. The sensor flips to PathPilot subroutines
 (`nc_subs/`, `subroutines/`) during tool changes and G37: take the last name under a `gcode/` path.
+
+## HA "unavailable" for a second is not the cycle ending (2026-12-18)
+Today's warm-up (08:39) read as two runs, 12:18 then 3:56: at 08:51:22 every tormach sensor went
+`unavailable`/`unknown` for under a second and came back `on`, while the RPM kept stepping
+(6100 → 8050 → 10000 on schedule). Treating any non-`on` state as "stopped" split it. Gaps up to
+2 min with the same state on both sides are now bridged and recorded as `sensor_gap_s`; longer
+ones still end the span (the state is unknown, not known-running).
+The plugin's own `elapsed_s` (cycle_complete, kept per run as `plugin_elapsed_s`) runs 0-6 s longer
+than the measured span on programs with a tool change: it counts from the first cycle start, before
+the M6/M0 stop (flamebus isolation 1281 = 12:18:02-12:39:23; measured 1275 from 12:18:08). History
+of the tormach sensors starts 2026-12-05 evening (when the plugin went in): nothing to backfill before.
+

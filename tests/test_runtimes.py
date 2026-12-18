@@ -188,3 +188,56 @@ def test_program_at_skips_pathpilot_subroutines():
               (t("12:18:02"), "tormach_tool_change.ngc", SUB + "tormach_tool_change.ngc")]
     assert runtime.program_at(series, t("12:18:08")) == "flamebus_back_comp.ngc"
     assert runtime.program_at(series, t("12:00:00")) is None
+
+
+# --- machine warm-up log (Scott 12-18: "should be trackable") -------------
+
+def warm(a, b, full_rpm=True):
+    sp = span(a, b, (t(b) - t(a)).total_seconds())
+    return dict(sp, file="spindle_warmup.ngc", warmup=True,
+                max_rpm=10000.0 if full_rpm else 6100.0, plugin_elapsed_s=None)
+
+
+def test_warmup_log_is_idempotent_and_flags_full(tmp_path):
+    log = str(tmp_path / "warmups.json")
+    spans_ = [warm("09:25:31", "09:45:30"), warm("08:00:00", "08:00:14"),
+              dict(warm("10:00:00", "10:05:00"), open=True),
+              named(FLAMEBUS[2], "flamebus_back_comp.ngc")]
+    assert runtime.log_warmups(spans_, log) == 2       # open + job run skipped
+    assert runtime.log_warmups(spans_, log) == 0       # same starts: no dupes
+    ws = runtime.load_warmups(log)["warmups"]
+    assert [w["full"] for w in ws] == [False, True]    # sorted by start
+    assert ws[1]["seconds"] == 1199.0
+
+
+def test_warmup_before_a_run_same_day_prefers_the_full_one(tmp_path):
+    log = str(tmp_path / "warmups.json")
+    runtime.log_warmups([warm("08:00:00", "08:20:00"),
+                         warm("09:00:00", "09:00:14")], log)
+    w = runtime.warmup_before(t("10:57:38"), log)
+    assert w["start"].startswith("2026-12-15T08:00") and w["full"]
+    assert runtime.warmup_before(t("07:00:00"), log) is None
+    nextday = t("10:00:00") + dt.timedelta(days=1)
+    assert runtime.warmup_before(nextday, log) is None
+
+
+def test_short_ha_sensor_gap_does_not_split_a_run():
+    # 12-18 08:51:22: HA lost the sensors for under a second mid warm-up
+    cyc = [(t("08:39:03"), "on"), (t("08:51:22"), "unavailable"),
+           (t("08:51:22"), "unknown"), (t("08:51:23"), "on"),
+           (t("08:59:03"), "off")]
+    kept, _ = runtime.spans({runtime.ENTITY_CYCLE: cyc}, t("09:30:00"))
+    assert len(kept) == 1 and kept[0]["seconds"] == 1200.0
+    assert kept[0]["sensor_gap_s"] == 1.0
+    # a long gap is not bridged: the state is not known
+    cyc[3] = (t("08:55:00"), "on")
+    kept, _ = runtime.spans({runtime.ENTITY_CYCLE: cyc}, t("09:30:00"))
+    assert len(kept) == 2
+
+
+def test_plugin_elapsed_is_read_from_cycle_complete():
+    ev = [(t("09:25:31"), "cycle_start", {"program": "spindle_warmup.ngc"}),
+          (t("09:45:30"), "cycle_complete", {"elapsed_s": 1200,
+                                             "program": "spindle_warmup.ngc"})]
+    assert runtime.plugin_elapsed(ev, t("09:45:30")) == 1200.0
+    assert runtime.plugin_elapsed(ev, t("10:00:00")) is None

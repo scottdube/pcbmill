@@ -83,6 +83,17 @@ mapping with `--assign '1=probe,2=back,3=-'`. Spans under 10 s are dropped:
 each M6 is followed by M0, which ends the cycle, so the measured time starts
 at the cycle start after the tool change.
 
+**Spindle warm-ups are logged per machine, not per job**, in
+`~/.pcbmill/warmups.json` (PathPilot `spindle_warmup.ngc`, 5 x 4 min to
+10k RPM = 20:00; `full` = ran at least 19:45). `pcbmill status` shows the
+machine's last warm-up and, for each day the job cut, whether a warm-up came
+before its first run. `pcbmill warmups` shows the log;
+`pcbmill warmups --since YYYY-MM-DD` reads HA and logs what it finds, and
+`pcbmill runtimes --write` logs any warm-up in its window. Each run also
+keeps the PathPilot plugin's own `elapsed_s` (`sensor.tormach_last_event`
+cycle_complete) as a cross-check. HA sensor dropouts up to 2 min inside a
+run are bridged, not counted as the run ending.
+
 The estimate (`pcbmill/runtime.py`) is path ÷ feed + rapids (300 ipm X/Y,
 230 Z) + G4 dwells + 28 s per G37. The probe program is modelled from its
 grid; its per-point overhead is fitted to flamebus, so its ratio there is
